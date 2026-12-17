@@ -70,7 +70,7 @@ test('MockApi (web/App.html) implements a handler for every API name used elsewh
 
 test('every top-level public function in src/Code.gs intended for google.script.run is actually called from somewhere in web/*.html (dead-API check)', () => {
   // doGet/include are framework entry points, not called via google.script.run.
-  const FRAMEWORK_ENTRY_POINTS = new Set(['doGet', 'include', 'getIntegrationMessages', 'startIntegrationSnapshot', 'getIntegrationSnapshotPage', 'acknowledgeIntegrationMessages', 'getIntegrationConsumerStatus', 'getIntegrationAttachment', 'createIntegrationDraft', 'createIntegrationReplyDraft', 'getIntegrationDraft', 'sendIntegrationDraft', 'saveIntegrationConsumerSettings', 'getIntegrationConsumerSettings']);
+  const FRAMEWORK_ENTRY_POINTS = new Set(['doGet', 'include', 'getIntegrationMessages', 'startIntegrationSnapshot', 'getIntegrationSnapshotPage', 'acknowledgeIntegrationMessages', 'getIntegrationConsumerStatus', 'getIntegrationAttachment', 'getIntegrationMessage', 'createIntegrationDraft', 'createIntegrationReplyDraft', 'getIntegrationDraft', 'sendIntegrationDraft', 'saveIntegrationConsumerSettings', 'getIntegrationConsumerSettings']);
   const topLevelFns = extractTopLevelFunctionNames();
   const calls = extractApiCalls();
   const unused = [...topLevelFns].filter((name) => !FRAMEWORK_ENTRY_POINTS.has(name) && name !== 'runWorker' && !calls.has(name));

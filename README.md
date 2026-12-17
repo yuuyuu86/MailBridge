@@ -136,7 +136,10 @@ In **Settings → Webhook notification**, enter your HTTPS endpoint, Gmail label
 and start date, then enable the Worker. Messages are delivered as JSON; by
 default only IDs are included. Enable details and optionally the body when the
 receiving application needs them. Delivery is at least once, so deduplicate by
-message ID. See [webhook setup and payload](docs/INTEGRATION_API.md#webhook-notifications).
+message ID. Configure a signing secret so receivers can verify HMAC-SHA256
+signatures; Settings also shows the last scan and error. See
+[webhook setup and payload](docs/INTEGRATION_API.md#webhook-notifications) and
+[signature verification](docs/INTEGRATION_API.md#webhook-signature-and-health).
 
 ## Architecture
 

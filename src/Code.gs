@@ -545,10 +545,26 @@ function getIntegrationAttachment(messageId, attachmentIndex) {
     var attachments = message.getAttachments({ includeInlineImages: false, includeAttachments: true });
     var attachment = attachments[index];
     if (!attachment) throw new Error('Attachment not found.');
-    if (attachment.getSize() > 1000000) throw new Error('Attachment exceeds the 1 MB API limit.');
+    if (attachment.getSize() > 10 * 1024 * 1024) throw new Error('Attachment exceeds the 10 MiB API limit.');
     return { messageId: messageId, index: index, name: attachment.getName(), contentType: attachment.getContentType(),
       size: attachment.getSize(), base64: Utilities.base64Encode(attachment.getBytes()) };
   } catch (err) { throw uiError_(err, 'Failed to retrieve attachment.'); }
+}
+
+// Detailed pull endpoint: larger bodies are explicitly marked as truncated.
+function getIntegrationMessage(messageId) {
+  try {
+    if (typeof messageId !== 'string' || !messageId) throw new Error('Message ID is required.');
+    var message = GmailApp.getMessageById(messageId);
+    if (!message) throw new Error('Message not found.');
+    var mail = gmailMessageToMailInfo_(message);
+    var plain = String(mail.plainBody || ''), html = String(message.getBody() || '');
+    var limit = 1000000;
+    return { id: mail.id, threadId: mail.threadId, from: mail.from, to: mail.to, subject: mail.subject,
+      receivedAt: mail.date.toISOString(), plainBody: plain.slice(0, limit), htmlBody: html.slice(0, limit),
+      plainBodyTruncated: plain.length > limit, htmlBodyTruncated: html.length > limit,
+      attachmentNames: mail.attachmentNameList };
+  } catch (err) { throw uiError_(err, 'Failed to retrieve message.'); }
 }
 
 function validateMailDraftInput_(input, isReply) {
@@ -837,9 +853,16 @@ function runWorkerCore_() {
       }
     }
 
-    try { runIntegrationWebhook_(); }
+    try {
+      runIntegrationWebhook_();
+      if (integrationWebhookStatus_().configured) PropertyStore.setJson('MAILBRIDGE_WEBHOOK_STATUS', { lastAttemptAt: new Date().toISOString(), lastSuccessAt: new Date().toISOString(), lastError: null });
+    }
     catch (webhookErr) {
       failed++;
+      var previousWebhookStatus = PropertyStore.getJson('MAILBRIDGE_WEBHOOK_STATUS', {});
+      previousWebhookStatus.lastAttemptAt = new Date().toISOString();
+      previousWebhookStatus.lastError = safeMessage_(webhookErr);
+      PropertyStore.setJson('MAILBRIDGE_WEBHOOK_STATUS', previousWebhookStatus);
       LogService.append('ERROR', { ruleName: 'Integration webhook', result: 'failed', error: safeMessage_(webhookErr) }, settings.debugMode, settings.logRetention);
     }
     StateService.prune();

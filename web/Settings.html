@@ -65,6 +65,7 @@
         '<button class="btn" id="refresh-consumers">Refresh</button><pre id="consumer-status" style="white-space:pre-wrap"></pre></div>' +
         '<div class="card"><div class="card-title">Webhook notification</div><p class="field-hint">Sends mail to your HTTPS endpoint when the worker runs. By default, only message IDs are sent.</p>' +
         '<div id="webhook-status"></div><div class="field"><label for="webhook-url">Webhook URL</label><input type="password" id="webhook-url" autocomplete="off"></div>' +
+        '<div class="field"><label for="webhook-secret">Signing secret (32–256 characters)</label><input type="password" id="webhook-secret" autocomplete="new-password"><div class="field-hint">Leave blank to keep the existing secret. Share it securely with your receiver.</div></div>' +
         '<div class="field"><label for="webhook-label">Gmail label</label><input id="webhook-label"></div>' +
         '<div class="field"><label for="webhook-since">Start date and time</label><input type="datetime-local" step="1" id="webhook-since"></div>' +
         '<div class="field"><label><input type="checkbox" id="webhook-details"> Include sender, subject, and attachment information</label></div>' +
@@ -73,7 +74,8 @@
 
       var savedWebhookSince = null, displayedWebhookSince = null;
       App.api('getIntegrationWebhookStatus').then(function (status) {
-        qs('#webhook-status').textContent = status.configured ? 'Configured for ' + status.gmailLabel + ' since ' + status.since : 'Not configured.';
+        qs('#webhook-status').textContent = status.configured ? 'Configured for ' + status.gmailLabel + ' since ' + status.since + (status.signed ? ' · Signed' : ' · Unsigned') + '\nLast check: ' + ((status.sync || {}).lastAttemptAt || 'Never') + '\nLast successful check: ' + ((status.sync || {}).lastSuccessAt || 'Never') + '\nLast error: ' + ((status.sync || {}).lastError || 'None') : 'Not configured.';
+        qs('#webhook-status').style.whiteSpace = 'pre-wrap';
         if (status.configured) {
           qs('#webhook-label').value = status.gmailLabel;
           qs('#webhook-details').checked = !!status.includeDetails;
@@ -90,7 +92,7 @@
         if (isNaN(date.getTime())) { App.showToast('Choose a start date.', 'error'); return; }
         if (qs('#webhook-body').checked && !qs('#webhook-details').checked) { App.showToast('Enable details to include the body.', 'error'); return; }
         var since = qs('#webhook-since').value === displayedWebhookSince ? savedWebhookSince : date.toISOString();
-        var input = { url: qs('#webhook-url').value.trim(), gmailLabel: qs('#webhook-label').value.trim(), since: since, includeDetails: qs('#webhook-details').checked, includeBody: qs('#webhook-body').checked };
+        var input = { url: qs('#webhook-url').value.trim(), signingSecret: qs('#webhook-secret').value, gmailLabel: qs('#webhook-label').value.trim(), since: since, includeDetails: qs('#webhook-details').checked, includeBody: qs('#webhook-body').checked };
         App.withBusy(ev.currentTarget, function () {
           return App.api('saveIntegrationWebhook', input).then(function () { App.showToast('Webhook saved.', 'success'); return reload(container); });
         });

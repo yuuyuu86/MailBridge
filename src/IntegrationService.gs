@@ -107,7 +107,7 @@ function integrationSnapshotPage_(consumerId, snapshotId, offset, limit, fields,
   if (!isFinite(offset) || Math.floor(offset) !== offset || offset < 0 || offset > snapshot.ids.length) throw new Error('Invalid snapshot offset.');
   if (!isFinite(limit) || Math.floor(limit) !== limit || limit < 1 || limit > 100) throw new Error('Limit must be 1-100.');
   if (!Array.isArray(fields) || fields.length > 20) throw new Error('Fields must be an array.');
-  if (!isFinite(bodyLength) || Math.floor(bodyLength) !== bodyLength || bodyLength < 0 || bodyLength > 3000) throw new Error('Body length must be 0-3000.');
+  if (!isFinite(bodyLength) || Math.floor(bodyLength) !== bodyLength || bodyLength < 0 || bodyLength > 100000) throw new Error('Body length must be 0-100000.');
   var ids = snapshot.ids.slice(offset, offset + limit);
   var messages = ids.map(function (id) {
     var message = GmailApp.getMessageById(id);
@@ -144,17 +144,20 @@ function saveIntegrationWebhook_(input) {
   var since = new Date(input.since);
   if (!input.since || isNaN(since.getTime()) || typeof input.gmailLabel !== 'string' || !input.gmailLabel.trim() || input.gmailLabel.length > 225) throw new Error('A label and start date are required.');
   var previous = PropertyStore.getJson(INTEGRATION_WEBHOOK_KEY_, null);
+  var secret = input.signingSecret || (previous && previous.signingSecret) || '';
+  if (secret && (typeof secret !== 'string' || secret.length < 32 || secret.length > 256)) throw new Error('Signing secret must be 32-256 characters.');
   var sameFilter = previous && previous.gmailLabel === input.gmailLabel.trim() && previous.since === since.toISOString();
   var config = { url: input.url, gmailLabel: input.gmailLabel.trim(), since: since.toISOString(),
     consumerId: sameFilter ? previous.consumerId : 'webhook_' + Utilities.getUuid().replace(/-/g, '').slice(0, 24),
-    includeDetails: input.includeDetails === true, includeBody: input.includeDetails === true && input.includeBody === true };
+    includeDetails: input.includeDetails === true, includeBody: input.includeDetails === true && input.includeBody === true, signingSecret: secret };
   PropertyStore.setJson(INTEGRATION_WEBHOOK_KEY_, config);
   return { configured: true, gmailLabel: config.gmailLabel, since: config.since };
 }
 
 function integrationWebhookStatus_() {
   var config = PropertyStore.getJson(INTEGRATION_WEBHOOK_KEY_, null);
-  return config ? { configured: true, gmailLabel: config.gmailLabel, since: config.since, includeDetails: !!config.includeDetails, includeBody: !!config.includeBody } : { configured: false };
+  var status = PropertyStore.getJson('MAILBRIDGE_WEBHOOK_STATUS', {});
+  return config ? { configured: true, gmailLabel: config.gmailLabel, since: config.since, includeDetails: !!config.includeDetails, includeBody: !!config.includeBody, signed: !!config.signingSecret, sync: status } : { configured: false };
 }
 
 // Sends a notification containing only IDs. A separate pull consumer can
@@ -174,8 +177,16 @@ function runIntegrationWebhook_() {
   try {
     var payload = { version: 1, event: 'mail.available', messageIds: ids };
     if (config.includeDetails) payload.messages = page.messages.filter(function (mail) { return !mail.missing; });
+    var json = JSON.stringify(payload);
+    var headers = {};
+    if (config.signingSecret) {
+      var timestamp = String(Math.floor(Date.now() / 1000));
+      var digest = Utilities.computeHmacSha256Signature(timestamp + '.' + json, config.signingSecret);
+      headers['X-MailBridge-Timestamp'] = timestamp;
+      headers['X-MailBridge-Signature'] = 'sha256=' + digest.map(function (byte) { return ('0' + (byte & 255).toString(16)).slice(-2); }).join('');
+    }
     response = UrlFetchApp.fetch(config.url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      followRedirects: false, payload: JSON.stringify(payload) });
+      followRedirects: false, headers: headers, payload: json });
   } catch (err) { throw new Error('Webhook request failed.'); }
   if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) throw new Error('Webhook returned HTTP ' + response.getResponseCode() + '.');
   integrationAcknowledge_(config.consumerId, snapshotId, ids);

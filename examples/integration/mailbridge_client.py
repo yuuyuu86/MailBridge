@@ -42,6 +42,9 @@ class MailBridgeClient:
     def attachment(self, message_id, index):
         return self.call('getIntegrationAttachment', message_id, index)
 
+    def get_message(self, message_id):
+        return self.call('getIntegrationMessage', message_id)
+
     def create_draft(self, data):
         return self.call('createIntegrationDraft', data)
 

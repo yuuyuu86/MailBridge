@@ -213,6 +213,7 @@ function makeGmailApp(threads) {
       getTo: () => message.to || 'me@example.com',
       getSubject: () => message.subject,
       getPlainBody: () => message.body,
+      getBody: () => message.htmlBody || message.body,
       getDate: () => message.date,
       getAttachments: () => message.attachments || []
     };
@@ -310,6 +311,7 @@ function loadGas(opts) {
   };
   const ScriptApp = makeScriptApp(env);
   const Utilities = {
+    computeHmacSha256Signature: (value, key) => Array.from(require('node:crypto').createHmac('sha256', key).update(value).digest()),
     base64Encode: (bytes) => Buffer.from(bytes).toString('base64'),
     base64Decode: (value) => Array.from(Buffer.from(value, 'base64')),
     newBlob: (bytes, contentType, name) => ({ getBytes: () => bytes, getContentType: () => contentType, getName: () => name, getSize: () => bytes.length }),

@@ -93,7 +93,7 @@ or access-control boundaries.
    `from:example.com subject:invoice has:attachment before:2027/01/01`.
 2. Call `getIntegrationSnapshotPage(consumerId, snapshotId, options)` using the
    returned snapshot ID. Set `offset` (default 0), `limit` (1–100), optional
-   `fields`, and `bodyMaxLength` (0–3000). Results contain `id` plus only the
+   `fields`, and `bodyMaxLength` (0–100000). Results contain `id` plus only the
    selected fields. The default fields are `from`, `subject`, and `receivedAt`.
    Available fields are `id`, `threadId`, `from`, `fromName`, `fromEmail`, `to`,
    `subject`, `body`, `receivedAt`, `attachmentCount`, `attachmentNames`, and
@@ -148,10 +148,20 @@ const { snapshotId } = await client.start('my_app');
 ### Attachments
 
 `getIntegrationAttachment(messageId, index)` returns `name`, `contentType`,
-`size`, and `base64`, with a 1 MB per-file limit. The zero-based index refers to
+`size`, and `base64`, with a 10 MiB per-file MailBridge limit. The zero-based index refers to
 `attachmentNames`; inline images are excluded. The caller can decode `base64`
 and must handle the content safely. Attachments larger than the limit must be
 opened in Gmail.
+
+### Retrieve message bodies
+
+`getIntegrationMessage(messageId)` returns plain text and HTML, each capped at
+1,000,000 UTF-16 code units. `plainBodyTruncated` and `htmlBodyTruncated` report
+whether either was cut. Treat HTML as untrusted content before displaying it.
+Webhook bodies remain limited to 3,000 characters; use the message ID to fetch
+more. Attachment bytes are available separately using `getIntegrationAttachment`.
+The real Apps Script execution API's payload limits should be checked for your
+account; large requests and responses have not been verified against a deployment.
 
 ### Webhook notifications
 
@@ -171,8 +181,8 @@ the same snapshot and 3,000-acknowledgement limits; reconfigure it with an
 appropriate later date when full. Updating the URL or payload options while keeping
 the same label and start date preserves the webhook delivery history; changing
 the filter starts a new history and may send matching mail again. Worker logs
-show failures. No signature or Authorization header is currently added: protect
-your endpoint appropriately, for example using a secret in its HTTPS URL.
+show failures. A signing secret can be configured as described below; existing webhook
+configurations without one remain unsigned until a secret is set.
 
 Example payload with details enabled (body is optional):
 
@@ -186,6 +196,38 @@ Example payload with details enabled (body is optional):
  "gmailUrl":"https://mail.google.com/mail/u/0/#all/message-id",
  "body":"Hello"}]}
 ```
+
+### Webhook signature and health
+
+In Settings, set a 32–256 character signing secret and share it securely with
+the receiver. Once set, leaving the field blank preserves it. To remove the
+secret, remove and recreate the webhook configuration. Existing installations
+are unsigned until configured. Each signed request includes
+`X-MailBridge-Timestamp` (Unix seconds) and `X-MailBridge-Signature` (the string
+`sha256=` followed by lowercase hexadecimal HMAC-SHA256). The signed bytes are
+UTF-8 `timestamp + "." + raw_request_body`. Verify the exact raw bytes before
+parsing JSON, compare signatures in constant time, reject stale timestamps,
+and deduplicate message IDs: a valid signature alone does not prevent replay.
+Each retry receives a fresh timestamp/signature.
+
+```js
+import crypto from 'node:crypto';
+function verify(rawBody, timestamp, signature, secret) {
+  if (!/^\d+$/.test(timestamp || '') || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
+  if (!/^sha256=[0-9a-f]{64}$/.test(signature || '')) return false;
+  const expected = crypto.createHmac('sha256', secret).update(timestamp + '.').update(rawBody).digest();
+  const received = Buffer.from(signature.slice(7), 'hex');
+  return crypto.timingSafeEqual(expected, received);
+}
+```
+
+Settings and `getIntegrationWebhookStatus()` display the last scan attempt,
+last successful scan, and last error; a successful scan can mean no messages
+were pending and is not proof that the receiver processed messages. Check that
+Worker is enabled and that these timestamps are recent. The webhook still has a
+1,000-message snapshot ceiling, a 2,000-thread scan ceiling, a 3,000-ID history
+limit and at-least-once retries. It is not yet proven sufficient for Base's
+production volume; monitor these limits and test with a real receiver.
 
 ### Clients and monitoring
 

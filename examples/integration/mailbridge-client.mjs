@@ -21,6 +21,7 @@ export class MailBridgeClient {
   page(consumerId, snapshotId, options = {}) { return this.call('getIntegrationSnapshotPage', consumerId, snapshotId, options); }
   acknowledge(consumerId, snapshotId, ids) { return this.call('acknowledgeIntegrationMessages', consumerId, snapshotId, ids); }
   attachment(messageId, index) { return this.call('getIntegrationAttachment', messageId, index); }
+  getMessage(messageId) { return this.call('getIntegrationMessage', messageId); }
   createDraft(input) { return this.call('createIntegrationDraft', input); }
   createReply(messageId, input) { return this.call('createIntegrationReplyDraft', messageId, input); }
   getDraft(draftId) { return this.call('getIntegrationDraft', draftId); }

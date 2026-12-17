@@ -95,11 +95,11 @@ test('consumer settings can be changed by an app while preserving acknowledged I
 test('attachment API returns base64 with an explicit size limit', () => {
   const now = new Date();
   const file = { getName: () => 'hello.txt', getSize: () => 2, getContentType: () => 'text/plain', getBytes: () => [104, 105] };
-  const big = { ...file, getSize: () => 1000001 };
+  const big = { ...file, getSize: () => 10 * 1024 * 1024 + 1 };
   const gmailApp = makeGmailApp([{ id: 't', labels: [], messages: [{ id: 'm', threadId: 't', from: 'a', subject: 's', body: '', date: now, attachments: [file, big] }] }]);
   const { ctx } = loadGas({ gmailApp });
   assert.equal(ctx.getIntegrationAttachment('m', 0).base64, 'aGk=');
-  assert.throws(() => ctx.getIntegrationAttachment('m', 1), /1 MB/);
+  assert.throws(() => ctx.getIntegrationAttachment('m', 1), /10 MiB/);
 });
 
 test('webhook sends IDs after a successful worker run and never returns its URL', () => {
@@ -154,4 +154,32 @@ test('webhook details omit body unless explicitly enabled', () => {
   ctx.runWorkerNow();
   const payload = JSON.parse(fetchLog[0].options.payload);
   assert.ok(!('body' in payload.messages[0]));
+});
+
+test('signed webhook uses HMAC of timestamp and exact JSON and never returns its secret', () => {
+  const now = Date.now();
+  const gmailApp = makeGmailApp([{ id: 't', labels: ['L'], messages: [{ id: 'm', threadId: 't', from: 'a', subject: 's', body: '', date: new Date(now), attachments: [] }] }]);
+  const { ctx, fetchLog } = loadGas({ gmailApp, slackHandler: () => ({ code: 204, body: '' }) });
+  const secret = 'test-signing-secret-0123456789-abcdef';
+  ctx.saveIntegrationWebhook({ url: 'https://example.com/hook', gmailLabel: 'L', since: new Date(now - 60000).toISOString(), signingSecret: secret });
+  ctx.runWorkerNow();
+  const request = fetchLog[0].options;
+  const timestamp = request.headers['X-MailBridge-Timestamp'];
+  const signature = require('node:crypto').createHmac('sha256', secret).update(timestamp + '.' + request.payload).digest('hex');
+  assert.equal(request.headers['X-MailBridge-Signature'], 'sha256=' + signature);
+  const status = ctx.getIntegrationWebhookStatus();
+  assert.equal(status.signed, true);
+  assert.ok(status.sync.lastSuccessAt);
+  assert.ok(!JSON.stringify(status).includes(secret));
+});
+
+test('detailed message returns full bodies up to limit with truncation indicator', () => {
+  const now = new Date();
+  const gmailApp = makeGmailApp([{ id: 't', labels: ['L'], messages: [{ id: 'm', threadId: 't', from: 'a', subject: 's', body: 'x'.repeat(1000001), htmlBody: '<p>hello</p>', date: now, attachments: [] }] }]);
+  const { ctx } = loadGas({ gmailApp });
+  const message = ctx.getIntegrationMessage('m');
+  assert.equal(message.plainBody.length, 1000000);
+  assert.equal(message.plainBodyTruncated, true);
+  assert.equal(message.htmlBody, '<p>hello</p>');
+  assert.equal(message.htmlBodyTruncated, false);
 });
