@@ -668,6 +668,49 @@ function deleteIntegrationWebhook() {
   return { configured: false };
 }
 
+// Separate trigger: this can detect a stopped or failing worker.
+function configureWebhookMonitor(input) {
+  try {
+    if (!input || typeof input.enabled !== 'boolean') throw new Error('Monitoring enabled must be a boolean.');
+    if (input.enabled && (typeof input.email !== 'string' || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(input.email) || /[\r\n]/.test(input.email))) throw new Error('A single alert email address is required.');
+    var minutes = input.staleMinutes == null ? 30 : Number(input.staleMinutes);
+    if (!isFinite(minutes) || Math.floor(minutes) !== minutes || minutes < 15 || minutes > 1440) throw new Error('Alert threshold must be 15–1440 minutes.');
+    var triggers = ScriptApp.getProjectTriggers().filter(function (trigger) { return trigger.getHandlerFunction() === 'checkWebhookHealth'; });
+    if (input.enabled && !triggers.length) ScriptApp.newTrigger('checkWebhookHealth').timeBased().everyMinutes(15).create();
+    if (!input.enabled) triggers.forEach(function (trigger) { ScriptApp.deleteTrigger(trigger); });
+    var config = { enabled: input.enabled, email: input.enabled ? input.email : '', staleMinutes: minutes, enabledAt: new Date().toISOString() };
+    PropertyStore.setJson('MAILBRIDGE_WEBHOOK_MONITOR', config);
+    return config;
+  } catch (err) { throw uiError_(err, 'Failed to configure monitoring.'); }
+}
+
+function getWebhookMonitor() {
+  return PropertyStore.getJson('MAILBRIDGE_WEBHOOK_MONITOR', { enabled: false, email: '', staleMinutes: 30 });
+}
+
+function checkWebhookHealth() {
+  var lock = LockService.getUserLock();
+  if (!lock.tryLock(3000)) return;
+  try {
+    var config = getWebhookMonitor();
+    var webhook = integrationWebhookStatus_();
+    if (!config.enabled || !webhook.configured) return;
+    var status = PropertyStore.getJson('MAILBRIDGE_WEBHOOK_STATUS', {});
+    var last = status.lastSuccessAt && status.lastSuccessAt > config.enabledAt ? status.lastSuccessAt : config.enabledAt;
+    var age = Date.now() - new Date(last).getTime();
+    var stale = !isFinite(age) || age >= config.staleMinutes * 60000;
+    var nearCapacity = webhook.acknowledged >= Math.floor(webhook.acknowledgementLimit * 0.8);
+    if (!stale && !nearCapacity) return;
+    var alert = PropertyStore.getJson('MAILBRIDGE_WEBHOOK_ALERT', {});
+    if (alert.lastSentAt && Date.now() - new Date(alert.lastSentAt).getTime() < 6 * 60 * 60 * 1000) return;
+    var reasons = [];
+    if (stale) reasons.push('No successful webhook check within ' + config.staleMinutes + ' minutes.');
+    if (nearCapacity) reasons.push('Webhook acknowledgement history: ' + webhook.acknowledged + ' / ' + webhook.acknowledgementLimit + '.');
+    GmailApp.sendEmail(config.email, 'MailBridge webhook sync needs attention', reasons.join('\n') + '\nCheck the worker and webhook status in MailBridge.');
+    PropertyStore.setJson('MAILBRIDGE_WEBHOOK_ALERT', { lastSentAt: new Date().toISOString() });
+  } finally { lock.releaseLock(); }
+}
+
 function validateTemplate(template) {
   try {
     return TemplateService.validate(template);

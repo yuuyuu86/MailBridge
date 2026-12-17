@@ -183,3 +183,37 @@ test('detailed message returns full bodies up to limit with truncation indicator
   assert.equal(message.htmlBody, '<p>hello</p>');
   assert.equal(message.htmlBodyTruncated, false);
 });
+
+test('independent webhook monitor alerts on stalled worker and throttles repeats', () => {
+  const gmailApp = makeGmailApp([]);
+  const sent = [];
+  gmailApp.sendEmail = (...args) => sent.push(args);
+  const { ctx, env } = loadGas({ gmailApp });
+  ctx.saveIntegrationWebhook({ url: 'https://example.com/hook', gmailLabel: 'L', since: '2026-01-01T00:00:00Z' });
+  ctx.configureWebhookMonitor({ enabled: true, email: 'owner@example.com', staleMinutes: 30 });
+  assert.equal(env.triggers.filter((t) => t.getHandlerFunction() === 'checkWebhookHealth').length, 1);
+  ctx.PropertyStore.update('MAILBRIDGE_WEBHOOK_MONITOR', {}, (v) => { v.enabledAt = new Date(Date.now() - 3600000).toISOString(); return v; });
+  ctx.checkWebhookHealth();
+  ctx.checkWebhookHealth();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0], 'owner@example.com');
+  ctx.configureWebhookMonitor({ enabled: false });
+  assert.equal(env.triggers.filter((t) => t.getHandlerFunction() === 'checkWebhookHealth').length, 0);
+});
+
+test('webhook monitor alerts before acknowledgement storage is exhausted', () => {
+  const gmailApp = makeGmailApp([]); const sent = [];
+  gmailApp.sendEmail = (...args) => sent.push(args);
+  const { ctx } = loadGas({ gmailApp });
+  ctx.saveIntegrationWebhook({ url: 'https://example.com/hook', gmailLabel: 'L', since: '2026-01-01T00:00:00Z' });
+  ctx.configureWebhookMonitor({ enabled: true, email: 'owner@example.com', staleMinutes: 30 });
+  ctx.runWorkerNow();
+  const config = ctx.PropertyStore.getJson('MAILBRIDGE_WEBHOOK', null);
+  ctx.PropertyStore.update('MAILBRIDGE_CONSUMERS', {}, (state) => {
+    for (let i = 0; i < 2400; i++) state[config.consumerId].ack['message' + i] = true;
+    return state;
+  });
+  ctx.checkWebhookHealth();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0][2], /2400 \/ 3000/);
+});

@@ -229,6 +229,20 @@ Worker is enabled and that these timestamps are recent. The webhook still has a
 limit and at-least-once retries. It is not yet proven sufficient for Base's
 production volume; monitor these limits and test with a real receiver.
 
+### Stalled-sync email alerts
+
+Settings → Webhook monitoring can enable a separate 15-minute Apps Script
+trigger and specify one recipient and a stale threshold of 15–1440 minutes.
+If no webhook scan has succeeded since the threshold, or acknowledgement
+history reaches 80% capacity, the trigger emails the recipient, at most once
+every six hours. It checks independently of the main
+worker, but it cannot alert if the monitor trigger itself is removed, disabled,
+or prevented from running by authorization/quota errors. Gmail sending quotas
+apply. Alert content does not include mail bodies or the webhook URL. The webhook
+status also reports the acknowledged count and its limit; this is not a live
+pending-message count. Configure an external uptime monitor for independent
+monitoring of the monitor itself.
+
 ### Clients and monitoring
 
 Examples are available in `examples/integration/` for Node.js, Python and Apps

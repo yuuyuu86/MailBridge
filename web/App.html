@@ -498,6 +498,8 @@
     }
 
     var handlers = {
+      getWebhookMonitor: function () { return { enabled: false, email: '', staleMinutes: 30 }; },
+      configureWebhookMonitor: function (input) { return input; },
       getIntegrationWebhookStatus: function () { return { configured: false }; },
       saveIntegrationWebhook: function () { return { configured: true }; },
       deleteIntegrationWebhook: function () { return { configured: false }; },

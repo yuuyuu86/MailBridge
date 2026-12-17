@@ -157,7 +157,10 @@ function saveIntegrationWebhook_(input) {
 function integrationWebhookStatus_() {
   var config = PropertyStore.getJson(INTEGRATION_WEBHOOK_KEY_, null);
   var status = PropertyStore.getJson('MAILBRIDGE_WEBHOOK_STATUS', {});
-  return config ? { configured: true, gmailLabel: config.gmailLabel, since: config.since, includeDetails: !!config.includeDetails, includeBody: !!config.includeBody, signed: !!config.signingSecret, sync: status } : { configured: false };
+  var consumer = config && PropertyStore.getJson(INTEGRATION_KEY_, {})[config.consumerId];
+  var acknowledged = consumer ? Object.keys(consumer.ack || {}).length : 0;
+  return config ? { configured: true, gmailLabel: config.gmailLabel, since: config.since, includeDetails: !!config.includeDetails, includeBody: !!config.includeBody, signed: !!config.signingSecret, sync: status,
+    acknowledged: acknowledged, acknowledgementLimit: INTEGRATION_ACK_MAX_ } : { configured: false };
 }
 
 // Sends a notification containing only IDs. A separate pull consumer can
