@@ -63,19 +63,34 @@
           '<div class="btn-row"><button class="btn" id="export-rules">Export to text</button><button class="btn" id="import-rules">Import rules</button></div></div>' +
         '<div class="card"><div class="card-title">API consumers</div><div class="field-hint">Snapshot count is the number captured at the last poll, not a live pending count.</div>' +
         '<button class="btn" id="refresh-consumers">Refresh</button><pre id="consumer-status" style="white-space:pre-wrap"></pre></div>' +
-        '<div class="card"><div class="card-title">Webhook notification</div><p class="field-hint">Sends message IDs to your HTTPS endpoint when the worker runs. Save a new URL to replace the existing configuration.</p>' +
+        '<div class="card"><div class="card-title">Webhook notification</div><p class="field-hint">Sends mail to your HTTPS endpoint when the worker runs. By default, only message IDs are sent.</p>' +
         '<div id="webhook-status"></div><div class="field"><label for="webhook-url">Webhook URL</label><input type="password" id="webhook-url" autocomplete="off"></div>' +
         '<div class="field"><label for="webhook-label">Gmail label</label><input id="webhook-label"></div>' +
-        '<div class="field"><label for="webhook-since">Start date and time</label><input type="datetime-local" id="webhook-since"></div>' +
+        '<div class="field"><label for="webhook-since">Start date and time</label><input type="datetime-local" step="1" id="webhook-since"></div>' +
+        '<div class="field"><label><input type="checkbox" id="webhook-details"> Include sender, subject, and attachment information</label></div>' +
+        '<div class="field"><label><input type="checkbox" id="webhook-body"> Include email body (requires details; maximum 3,000 characters)</label></div>' +
         '<div class="btn-row"><button class="btn" id="save-webhook">Save webhook</button><button class="btn btn-danger" id="delete-webhook">Remove webhook</button></div></div>';
 
+      var savedWebhookSince = null, displayedWebhookSince = null;
       App.api('getIntegrationWebhookStatus').then(function (status) {
         qs('#webhook-status').textContent = status.configured ? 'Configured for ' + status.gmailLabel + ' since ' + status.since : 'Not configured.';
+        if (status.configured) {
+          qs('#webhook-label').value = status.gmailLabel;
+          qs('#webhook-details').checked = !!status.includeDetails;
+          qs('#webhook-body').checked = !!status.includeBody;
+          var date = new Date(status.since);
+          var local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+          displayedWebhookSince = local.toISOString().slice(0, 19);
+          savedWebhookSince = status.since;
+          qs('#webhook-since').value = displayedWebhookSince;
+        }
       }).catch(App.showError);
       qs('#save-webhook').addEventListener('click', function (ev) {
         var date = new Date(qs('#webhook-since').value);
         if (isNaN(date.getTime())) { App.showToast('Choose a start date.', 'error'); return; }
-        var input = { url: qs('#webhook-url').value.trim(), gmailLabel: qs('#webhook-label').value.trim(), since: date.toISOString() };
+        if (qs('#webhook-body').checked && !qs('#webhook-details').checked) { App.showToast('Enable details to include the body.', 'error'); return; }
+        var since = qs('#webhook-since').value === displayedWebhookSince ? savedWebhookSince : date.toISOString();
+        var input = { url: qs('#webhook-url').value.trim(), gmailLabel: qs('#webhook-label').value.trim(), since: since, includeDetails: qs('#webhook-details').checked, includeBody: qs('#webhook-body').checked };
         App.withBusy(ev.currentTarget, function () {
           return App.api('saveIntegrationWebhook', input).then(function () { App.showToast('Webhook saved.', 'success'); return reload(container); });
         });

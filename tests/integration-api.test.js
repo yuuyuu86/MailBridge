@@ -128,3 +128,30 @@ test('failed webhook leaves message eligible for retry', () => {
   ctx.runWorkerNow();
   assert.equal(fetchLog.length, 2);
 });
+
+test('webhook can include message details and optional body without resending after reconfiguration', () => {
+  const now = Date.now();
+  const gmailApp = makeGmailApp([{ id: 't', labels: ['L'], messages: [{ id: 'm', threadId: 't', from: 'Sender <a@example.com>', subject: 'Subject', body: 'Body text', date: new Date(now), attachments: [] }] }]);
+  const { ctx, fetchLog } = loadGas({ gmailApp, slackHandler: () => ({ code: 204, body: '' }) });
+  const settings = { url: 'https://example.com/hook', gmailLabel: 'L', since: new Date(now - 60000).toISOString(), includeDetails: true, includeBody: true };
+  ctx.saveIntegrationWebhook(settings);
+  ctx.runWorkerNow();
+  const payload = JSON.parse(fetchLog[0].options.payload);
+  assert.deepEqual(payload.messageIds, ['m']);
+  assert.equal(payload.messages[0].subject, 'Subject');
+  assert.equal(payload.messages[0].body, 'Body text');
+  assert.equal(payload.messages[0].fromEmail, 'a@example.com');
+  ctx.saveIntegrationWebhook({ ...settings, includeBody: false });
+  ctx.runWorkerNow();
+  assert.equal(fetchLog.length, 1, 'same filter must retain delivery state');
+});
+
+test('webhook details omit body unless explicitly enabled', () => {
+  const now = Date.now();
+  const gmailApp = makeGmailApp([{ id: 't', labels: ['L'], messages: [{ id: 'm', threadId: 't', from: 'a', subject: 's', body: 'private', date: new Date(now), attachments: [] }] }]);
+  const { ctx, fetchLog } = loadGas({ gmailApp, slackHandler: () => ({ code: 204, body: '' }) });
+  ctx.saveIntegrationWebhook({ url: 'https://example.com/hook', gmailLabel: 'L', since: new Date(now - 60000).toISOString(), includeDetails: true });
+  ctx.runWorkerNow();
+  const payload = JSON.parse(fetchLog[0].options.payload);
+  assert.ok(!('body' in payload.messages[0]));
+});

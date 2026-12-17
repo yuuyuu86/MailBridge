@@ -158,14 +158,34 @@ opened in Gmail.
 Settings can configure one HTTPS webhook with a Gmail label and fixed start date.
 The worker sends `{ "version": 1, "event": "mail.available", "messageIds": [...] }`
 when mail is available. The endpoint must respond with HTTP 2xx; failures are
-retried at the next worker run. A webhook does not include message bodies and
-uses its own acknowledgement state; a separate API consumer can retrieve mail.
+retried at the next worker run. By default a webhook sends only IDs. In Settings, enable “Include sender, subject,
+and attachment information” to add a `messages` array with metadata; optionally
+enable “Include email body” to include up to 3,000 characters of plain text.
+Attachment content is not included. Webhook delivery uses its own acknowledgement
+state; a separate API consumer can retrieve mail.
 The endpoint URL may itself contain a secret and is stored in script properties;
 it is not returned to the UI. Webhook delivery is at least once: if the worker
 stops after the receiver accepts a request but before acknowledgement is saved,
 the same IDs may be sent again. Deduplicate by message ID. The webhook observes
 the same snapshot and 3,000-acknowledgement limits; reconfigure it with an
-appropriate later date when full. Worker logs show failures.
+appropriate later date when full. Updating the URL or payload options while keeping
+the same label and start date preserves the webhook delivery history; changing
+the filter starts a new history and may send matching mail again. Worker logs
+show failures. No signature or Authorization header is currently added: protect
+your endpoint appropriately, for example using a secret in its HTTPS URL.
+
+Example payload with details enabled (body is optional):
+
+```json
+{"version":1,"event":"mail.available","messageIds":["message-id"],
+ "messages":[{"id":"message-id","threadId":"thread-id",
+ "from":"Alice <alice@example.com>","fromName":"Alice",
+ "fromEmail":"alice@example.com","to":"support@example.com",
+ "subject":"Question","receivedAt":"2026-12-17T00:00:00.000Z",
+ "attachmentCount":0,"attachmentNames":[],
+ "gmailUrl":"https://mail.google.com/mail/u/0/#all/message-id",
+ "body":"Hello"}]}
+```
 
 ### Clients and monitoring
 

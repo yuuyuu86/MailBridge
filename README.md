@@ -130,6 +130,14 @@ MailBridge accepts up to 10 attachments with a combined decoded size of 5 MiB.
 Gmail and Apps Script quotas also apply. `sendDraft` sends the message; creating
 or reading a draft does not. Do not log the base64 payload or OAuth token.
 
+### Webhook delivery
+
+In **Settings → Webhook notification**, enter your HTTPS endpoint, Gmail label,
+and start date, then enable the Worker. Messages are delivered as JSON; by
+default only IDs are included. Enable details and optionally the body when the
+receiving application needs them. Delivery is at least once, so deduplicate by
+message ID. See [webhook setup and payload](docs/INTEGRATION_API.md#webhook-notifications).
+
 ## Architecture
 
 ```

@@ -143,14 +143,18 @@ function saveIntegrationWebhook_(input) {
   if (host === 'localhost' || host.endsWith('.localhost') || /^\d+\.\d+\.\d+\.\d+$/.test(host)) throw new Error('Webhook must use a public hostname.');
   var since = new Date(input.since);
   if (!input.since || isNaN(since.getTime()) || typeof input.gmailLabel !== 'string' || !input.gmailLabel.trim() || input.gmailLabel.length > 225) throw new Error('A label and start date are required.');
-  var config = { url: input.url, gmailLabel: input.gmailLabel.trim(), since: since.toISOString(), consumerId: 'webhook_' + Utilities.getUuid().replace(/-/g, '').slice(0, 24) };
+  var previous = PropertyStore.getJson(INTEGRATION_WEBHOOK_KEY_, null);
+  var sameFilter = previous && previous.gmailLabel === input.gmailLabel.trim() && previous.since === since.toISOString();
+  var config = { url: input.url, gmailLabel: input.gmailLabel.trim(), since: since.toISOString(),
+    consumerId: sameFilter ? previous.consumerId : 'webhook_' + Utilities.getUuid().replace(/-/g, '').slice(0, 24),
+    includeDetails: input.includeDetails === true, includeBody: input.includeDetails === true && input.includeBody === true };
   PropertyStore.setJson(INTEGRATION_WEBHOOK_KEY_, config);
   return { configured: true, gmailLabel: config.gmailLabel, since: config.since };
 }
 
 function integrationWebhookStatus_() {
   var config = PropertyStore.getJson(INTEGRATION_WEBHOOK_KEY_, null);
-  return config ? { configured: true, gmailLabel: config.gmailLabel, since: config.since } : { configured: false };
+  return config ? { configured: true, gmailLabel: config.gmailLabel, since: config.since, includeDetails: !!config.includeDetails, includeBody: !!config.includeBody } : { configured: false };
 }
 
 // Sends a notification containing only IDs. A separate pull consumer can
@@ -159,15 +163,19 @@ function runIntegrationWebhook_() {
   var config = PropertyStore.getJson(INTEGRATION_WEBHOOK_KEY_, null);
   if (!config) return;
   var snapshotId = integrationSnapshot_(config.consumerId, { gmailLabel: config.gmailLabel, since: config.since });
-  var page = integrationSnapshotPage_(config.consumerId, snapshotId, 0, 100, [], 0);
+  var fields = config.includeDetails ? ['threadId', 'from', 'fromName', 'fromEmail', 'to', 'subject', 'receivedAt', 'attachmentCount', 'attachmentNames', 'gmailUrl'] : [];
+  if (config.includeBody) fields.push('body');
+  var page = integrationSnapshotPage_(config.consumerId, snapshotId, 0, 100, fields, config.includeBody ? 3000 : 0);
   var ids = page.messages.filter(function (mail) { return !mail.missing; }).map(function (mail) { return mail.id; });
   if (!ids.length) return;
   var state = PropertyStore.getJson(INTEGRATION_KEY_, {});
   if (Object.keys(state[config.consumerId].ack).length + ids.length > INTEGRATION_ACK_MAX_) throw new Error('Webhook acknowledgement capacity reached; configure a later start date.');
   var response;
   try {
+    var payload = { version: 1, event: 'mail.available', messageIds: ids };
+    if (config.includeDetails) payload.messages = page.messages.filter(function (mail) { return !mail.missing; });
     response = UrlFetchApp.fetch(config.url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      followRedirects: false, payload: JSON.stringify({ version: 1, event: 'mail.available', messageIds: ids }) });
+      followRedirects: false, payload: JSON.stringify(payload) });
   } catch (err) { throw new Error('Webhook request failed.'); }
   if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) throw new Error('Webhook returned HTTP ' + response.getResponseCode() + '.');
   integrationAcknowledge_(config.consumerId, snapshotId, ids);
