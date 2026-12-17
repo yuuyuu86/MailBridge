@@ -1,0 +1,31 @@
+# MailBridge .claspignore
+#
+# clasp pushes everything that is NOT matched here. We ignore everything by
+# default and then explicitly un-ignore (with "!") only the files that make
+# up the Apps Script project: appsscript.json, src/**, web/**.
+#
+# See docs/ARCHITECTURE.md §1 for the rationale: docs/, examples/, tests/,
+# README.md and friends are repo-only files and must never reach the Apps
+# Script project.
+
+**/**
+
+!appsscript.json
+!src/**
+!web/**
+
+# Still exclude these even though they live under the repo root, in case
+# future files are added there.
+.git/**
+.github/**
+docs/**
+examples/**
+tests/**
+node_modules/**
+*.md
+.gitignore
+.claspignore
+.clasp.json.example
+LICENSE
+package.json
+package-lock.json

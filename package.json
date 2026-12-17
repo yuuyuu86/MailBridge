@@ -1,0 +1,16 @@
+{
+  "name": "mailbridge",
+  "version": "1.0.0",
+  "description": "Gmail labels in. Slack messages out. A Google Apps Script app that forwards labeled Gmail messages to Slack channels.",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "push": "clasp push",
+    "deploy": "clasp push && clasp create-deployment",
+    "test": "node --test tests/",
+    "bundle": "node scripts/bundle.js"
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.4.1"
+  }
+}

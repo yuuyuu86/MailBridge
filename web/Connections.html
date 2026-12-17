@@ -1,0 +1,119 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+    var SLACK_FAILURE_MESSAGE = 'Slack connection failed. Check Bot Token and permissions.';
+
+    function gmailHtml(gmail) {
+      if (gmail.connected) {
+        return '<div class="card-value">' + App.icon('circle-check') + 'Connected</div><div class="card-sub">' + esc(gmail.email || '') + '</div>';
+      }
+      return '<div class="card-value">Not connected</div><div class="card-sub">Check Apps Script permissions and re-authorize.</div>';
+    }
+
+    function slackStatusHtml(slack) {
+      if (!slack.hasToken) {
+        return '<div class="card-sub">No Bot Token saved yet.</div>';
+      }
+      if (!slack.connected) {
+        return '<div class="banner banner-danger">' + esc(slack.error || SLACK_FAILURE_MESSAGE) + '</div>';
+      }
+      return (
+        '<div class="card-grid">' +
+          '<div><div class="card-sub">Bot</div><div>' + esc(slack.botName || '—') + '</div></div>' +
+          '<div><div class="card-sub">Workspace</div><div>' + esc(slack.team || '—') + '</div></div>' +
+        '</div>'
+      );
+    }
+
+    function render(container, data) {
+      var slack = data.slack;
+      container.innerHTML =
+        '<div class="page-header"><h1>Connections</h1></div>' +
+        '<div class="card">' +
+          '<div class="card-title">Gmail</div>' +
+          gmailHtml(data.gmail) +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="card-title">Slack</div>' +
+          slackStatusHtml(slack) +
+          '<div class="field" style="margin-top:14px">' +
+            '<label for="slack-token">Slack Bot Token</label>' +
+            (slack.hasToken
+              ? '<input type="text" id="slack-token" value="' + esc(slack.tokenMasked || '') + '" disabled>'
+              : '<input type="password" id="slack-token" placeholder="xoxb-...">'
+            ) +
+          '</div>' +
+          '<div class="btn-row">' +
+            (slack.hasToken
+              ? ''
+              : '<button class="btn btn-primary" id="save-token-btn">Save Token</button>') +
+            '<button class="btn" id="test-connection-btn">Test Connection</button>' +
+            (slack.hasToken ? '<button class="btn btn-danger" id="delete-token-btn">Delete Token</button>' : '') +
+          '</div>' +
+        '</div>';
+
+      var saveBtn = container.querySelector('#save-token-btn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', function (ev) {
+          var btn = ev.currentTarget;
+          var tokenInput = container.querySelector('#slack-token');
+          var token = tokenInput.value.trim();
+          if (!token) {
+            App.showToast('Enter a Slack Bot Token first.', 'error');
+            return;
+          }
+          App.withBusy(btn, function () {
+            return App.api('saveSlackToken', token).then(function () {
+              App.showToast('Slack Bot Token saved.', 'success');
+              return reload(container);
+            });
+          });
+        });
+      }
+
+      container.querySelector('#test-connection-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        App.withBusy(btn, function () {
+          return App.api('testSlackConnection').then(function (result) {
+            if (result.ok) {
+              App.showToast('Slack connection OK — ' + result.team + ' / ' + result.botName, 'success');
+            } else {
+              App.showToast(result.error || SLACK_FAILURE_MESSAGE, 'error');
+            }
+            return reload(container);
+          });
+        });
+      });
+
+      var deleteBtn = container.querySelector('#delete-token-btn');
+      if (deleteBtn) {
+        deleteBtn.addEventListener('click', function (ev) {
+          if (!window.confirm('Delete the saved Slack Bot Token?')) return;
+          var btn = ev.currentTarget;
+          App.withBusy(btn, function () {
+            return App.api('deleteSlackToken').then(function () {
+              App.showToast('Slack Bot Token deleted.', 'success');
+              return reload(container);
+            });
+          });
+        });
+      }
+    }
+
+    function reload(container) {
+      return App.api('getConnectionStatus').then(function (data) {
+        render(container, data);
+      });
+    }
+
+    App.registerView('connections', {
+      mount: function (container) {
+        App.renderLoading(container, 'Loading connections…');
+        reload(container).catch(App.showError);
+        return function () {};
+      }
+    });
+  })();
+</script>

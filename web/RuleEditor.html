@@ -1,0 +1,319 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+    var CUSTOM_LABEL_VALUE = '__custom__';
+
+    function qs(container, sel) { return container.querySelector(sel); }
+
+    function insertAtCursor(textarea, text) {
+      var start = textarea.selectionStart == null ? textarea.value.length : textarea.selectionStart;
+      var end = textarea.selectionEnd == null ? textarea.value.length : textarea.selectionEnd;
+      var value = textarea.value;
+      textarea.value = value.slice(0, start) + text + value.slice(end);
+      var pos = start + text.length;
+      textarea.selectionStart = textarea.selectionEnd = pos;
+      textarea.focus();
+    }
+
+    function labelOptionsHtml(labels, currentLabel) {
+      var isCustom = !!currentLabel && labels.indexOf(currentLabel) === -1;
+      var html = '<option value="">Select a label…</option>';
+      labels.forEach(function (label) {
+        html += '<option value="' + esc(label) + '"' + (label === currentLabel ? ' selected' : '') + '>' + esc(label) + '</option>';
+      });
+      html += '<option value="' + CUSTOM_LABEL_VALUE + '"' + (isCustom ? ' selected' : '') + '>Custom Label…</option>';
+      return { html: html, isCustom: isCustom };
+    }
+
+    function channelOptionsHtml(channels, currentId, currentName) {
+      var found = channels.some(function (c) { return c.id === currentId; });
+      var html = '<option value="">Select a channel…</option>';
+      channels.forEach(function (c) {
+        html += '<option value="' + esc(c.id) + '"' + (c.id === currentId ? ' selected' : '') + '>#' +
+          esc(c.name) + (c.isMember ? '' : ' (bot not in channel)') + '</option>';
+      });
+      if (currentId && !found) {
+        html += '<option value="' + esc(currentId) + '" selected>#' + esc(currentName || currentId) + ' (not found)</option>';
+      }
+      return html;
+    }
+
+    function variableChipsHtml(vars) {
+      return vars.map(function (v) {
+        return '<button type="button" class="var-chip" data-var="' + esc(v.name) + '" title="' + esc(v.description) + '">{{' + esc(v.name) + '}}</button>';
+      }).join('');
+    }
+
+    function renderForm(container, ctx) {
+      var rule = ctx.rule || {
+        name: '',
+        enabled: true,
+        gmailLabel: '',
+        slackChannelId: '',
+        slackChannelName: '',
+        template: ctx.bootstrap.defaultTemplate,
+        bodyMaxLength: ctx.bootstrap.settings.defaultBodyMaxLength
+      };
+      var labelOpts = labelOptionsHtml(ctx.labels, rule.gmailLabel);
+      var isNew = ctx.mode === 'new';
+
+      container.innerHTML =
+        '<div class="page-header">' +
+          '<h1>' + (isNew ? 'Add Rule' : 'Edit Rule') + '</h1>' +
+          '<a href="#/rules" class="btn btn-sm">' + App.icon('arrow-left') + 'Back to Rules</a>' +
+        '</div>' +
+        (ctx.channelsError
+          ? '<div class="banner banner-danger" id="channels-error"></div>'
+          : '') +
+        '<div class="card">' +
+          '<div class="field">' +
+            '<label for="rule-name">Rule Name</label>' +
+            '<input type="text" id="rule-name" maxlength="100" value="' + esc(rule.name) + '" placeholder="e.g. Support Inquiry">' +
+          '</div>' +
+          '<div class="field">' +
+            '<div class="switch-row">' +
+              '<label class="switch"><input type="checkbox" id="rule-enabled" ' + (rule.enabled ? 'checked' : '') + '><span class="switch-track"></span></label>' +
+              '<span class="field-label" style="margin:0">Enabled</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="label-select">Gmail Label</label>' +
+            '<select id="label-select">' + labelOpts.html + '</select>' +
+            '<input type="text" id="label-custom" maxlength="225" placeholder="Custom label name" ' +
+              'style="margin-top:8px;display:' + (labelOpts.isCustom ? 'block' : 'none') + '" value="' + esc(labelOpts.isCustom ? rule.gmailLabel : '') + '">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="search-query">Gmail search conditions (optional)</label>' +
+            '<input type="text" id="search-query" maxlength="1000" value="' + esc(rule.searchQuery || '') + '" placeholder="from:example.com subject:invoice">' +
+            '<div class="field-hint">Combined with the label. You can also use a search condition without a label. Gmail matches conversations.</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<div class="input-row" style="align-items:flex-start">' +
+              '<div style="flex:1">' +
+                '<label for="channel-select">Slack Channel</label>' +
+                '<select id="channel-select">' + channelOptionsHtml(ctx.channels, rule.slackChannelId, rule.slackChannelName) + '</select>' +
+              '</div>' +
+              '<button type="button" class="btn" id="reload-channels-btn" style="margin-top:22px">Reload</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="body-max-length">Body Max Length</label>' +
+            '<input type="number" id="body-max-length" min="0" max="3000" value="' + Number(rule.bodyMaxLength) + '">' +
+            '<div class="field-hint">0 = do not include the email body.</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="template-textarea">Message Template</label>' +
+            '<select id="template-preset"><option value="">Choose a preset…</option><option value="inquiry">Inquiry</option><option value="recruitment">Recruitment</option><option value="invoice">Invoice</option></select>' +
+            '<textarea id="template-textarea" rows="8">' + esc(rule.template) + '</textarea>' +
+            '<div class="var-list" id="var-list">' + variableChipsHtml(ctx.bootstrap.templateVariables) + '</div>' +
+            '<div class="field-hint">Click a variable to insert it at the cursor.</div>' +
+          '</div>' +
+          '<div class="btn-row">' +
+            '<button type="button" class="btn" id="preview-btn">Preview</button>' +
+            '<button type="button" class="btn" id="real-preview-btn">Preview matching mail</button>' +
+            '<button type="button" class="btn" id="test-send-btn">Test Send</button>' +
+            '<span style="flex:1"></span>' +
+            '<button type="button" class="btn btn-primary" id="save-btn">Save</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="card" id="preview-card" style="display:none">' +
+          '<div class="card-title">Preview</div>' +
+          '<div class="slack-preview" id="preview-body"></div>' +
+          '<div class="field-error" id="preview-warnings" style="display:none"></div>' +
+        '</div>';
+
+      if (ctx.channelsError) {
+        qs(container, '#channels-error').textContent = ctx.channelsError;
+      }
+
+      wireForm(container, ctx);
+    }
+
+    function wireForm(container, ctx) {
+      var labelSelect = qs(container, '#label-select');
+      var labelCustom = qs(container, '#label-custom');
+      labelSelect.addEventListener('change', function () {
+        labelCustom.style.display = labelSelect.value === CUSTOM_LABEL_VALUE ? 'block' : 'none';
+      });
+
+      qs(container, '#reload-channels-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        App.withBusy(btn, function () {
+          return App.api('getSlackChannels', true).then(function (channels) {
+            ctx.channels = channels;
+            ctx.channelsError = null;
+            var select = qs(container, '#channel-select');
+            var selected = select.options[select.selectedIndex];
+            select.innerHTML = channelOptionsHtml(channels, select.value, selected ? selected.textContent.replace(/^#/, '') : '');
+            var banner = qs(container, '#channels-error');
+            if (banner) banner.remove();
+            App.showToast('Slack channels reloaded.', 'success');
+          }).catch(function (err) {
+            ctx.channelsError = err.message;
+            throw err;
+          });
+        });
+      });
+
+      var textarea = qs(container, '#template-textarea');
+      qs(container, '#template-preset').addEventListener('change', function (event) {
+        var presets = {
+          inquiry: '📩 *Inquiry: {{subject}}*\nFrom: {{from}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>',
+          recruitment: '👤 *Application: {{subject}}*\nFrom: {{from}}\nAttachments: {{attachmentNames}}\n\n<{{gmailUrl}}|Open in Gmail>',
+          invoice: '🧾 *Invoice: {{subject}}*\nFrom: {{from}}\nReceived: {{receivedAt}}\nAttachments: {{attachmentNames}}\n\n<{{gmailUrl}}|Open in Gmail>'
+        };
+        if (presets[event.target.value] && window.confirm('Replace the current template with this preset?')) textarea.value = presets[event.target.value];
+        event.target.value = '';
+      });
+      var varList = qs(container, '#var-list');
+      varList.querySelectorAll('.var-chip').forEach(function (chip) {
+        chip.addEventListener('click', function () {
+          insertAtCursor(textarea, '{{' + chip.getAttribute('data-var') + '}}');
+        });
+      });
+
+      qs(container, '#preview-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        var nameEl = qs(container, '#rule-name');
+        var bodyMaxEl = qs(container, '#body-max-length');
+        App.withBusy(btn, function () {
+          return App.api('previewTemplate', textarea.value, Number(bodyMaxEl.value), nameEl.value).then(function (result) {
+            var card = qs(container, '#preview-card');
+            card.style.display = '';
+            qs(container, '#preview-body').innerHTML = App.renderMrkdwnPreview(result.text);
+            var warnEl = qs(container, '#preview-warnings');
+            if (result.warnings && result.warnings.length) {
+              warnEl.style.display = '';
+              warnEl.textContent = 'Unknown variables: ' + result.warnings.join(', ');
+            } else {
+              warnEl.style.display = 'none';
+            }
+          });
+        });
+      });
+
+      qs(container, '#real-preview-btn').addEventListener('click', function (ev) {
+        var input = {
+          name: qs(container, '#rule-name').value.trim(),
+          gmailLabel: labelSelect.value === CUSTOM_LABEL_VALUE ? labelCustom.value.trim() : labelSelect.value,
+          searchQuery: qs(container, '#search-query').value.trim(),
+          slackChannelId: qs(container, '#channel-select').value,
+          template: textarea.value,
+          bodyMaxLength: Number(qs(container, '#body-max-length').value)
+        };
+        App.withBusy(ev.currentTarget, function () {
+          return App.api('previewMatchingMail', input).then(function (result) {
+            if (!result.found) { App.showToast('No matching mail in the last 7 days.', 'error'); return; }
+            qs(container, '#preview-card').style.display = '';
+            qs(container, '#preview-body').innerHTML = App.renderMrkdwnPreview(result.text);
+            qs(container, '#preview-warnings').style.display = 'none';
+          });
+        });
+      });
+
+      qs(container, '#test-send-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        var channelSelect = qs(container, '#channel-select');
+        var nameEl = qs(container, '#rule-name');
+        if (!channelSelect.value) {
+          App.showToast('Select a Slack channel first.', 'error');
+          return;
+        }
+        App.withBusy(btn, function () {
+          return App.api('sendTestMessage', { ruleName: nameEl.value, slackChannelId: channelSelect.value }).then(function (result) {
+            if (result.ok) {
+              App.showToast('Test message sent.', 'success');
+            } else {
+              App.showToast(result.error || 'Test Send failed.', 'error');
+            }
+          });
+        });
+      });
+
+      qs(container, '#save-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        var name = qs(container, '#rule-name').value.trim();
+        var enabled = qs(container, '#rule-enabled').checked;
+        var gmailLabel = labelSelect.value === CUSTOM_LABEL_VALUE ? labelCustom.value.trim() : labelSelect.value;
+        var searchQuery = qs(container, '#search-query').value.trim();
+        var channelSelect = qs(container, '#channel-select');
+        var slackChannelId = channelSelect.value;
+        var slackChannelName = '';
+        var selectedOption = channelSelect.options[channelSelect.selectedIndex];
+        if (selectedOption) {
+          slackChannelName = selectedOption.textContent.replace(/^#/, '').replace(/ \((bot not in channel|not found)\)$/, '');
+        }
+        var template = textarea.value;
+        var bodyMaxLength = Number(qs(container, '#body-max-length').value);
+
+        if (!name) { App.showToast('Rule Name is required.', 'error'); return; }
+        if (!gmailLabel && !searchQuery) { App.showToast('Enter a Gmail label or search condition.', 'error'); return; }
+        if (!slackChannelId) { App.showToast('Slack Channel is required.', 'error'); return; }
+        if (!template.trim()) { App.showToast('Template is required.', 'error'); return; }
+
+        App.withBusy(btn, function () {
+          return App.api('validateTemplate', template).then(function (validation) {
+            if (!validation.valid) {
+              throw new Error(validation.errors.join(' ') || 'Template is invalid.');
+            }
+            var payload = {
+              name: name,
+              enabled: enabled,
+              gmailLabel: gmailLabel,
+              searchQuery: searchQuery,
+              slackChannelId: slackChannelId,
+              slackChannelName: slackChannelName,
+              template: template,
+              bodyMaxLength: bodyMaxLength
+            };
+            if (ctx.mode === 'edit') {
+              return App.api('updateRule', ctx.id, payload);
+            }
+            return App.api('createRule', payload);
+          }).then(function () {
+            App.showToast('Rule saved.', 'success');
+            App.navigate('rules');
+          });
+        });
+      });
+    }
+
+    function loadAndRender(container, mode, id) {
+      var bootstrap = App.getBootstrap();
+      var ruleLoad = mode === 'edit' ? App.api('getRule', id) : Promise.resolve(null);
+
+      return Promise.all([App.api('getGmailLabels'), ruleLoad]).then(function (results) {
+        var labels = results[0];
+        var rule = results[1];
+        return App.api('getSlackChannels').then(function (channels) {
+          return { labels: labels, rule: rule, channels: channels, channelsError: null };
+        }).catch(function (err) {
+          return { labels: labels, rule: rule, channels: [], channelsError: err.message };
+        });
+      }).then(function (data) {
+        renderForm(container, {
+          mode: mode,
+          id: id,
+          bootstrap: bootstrap,
+          labels: data.labels,
+          rule: data.rule,
+          channels: data.channels,
+          channelsError: data.channelsError
+        });
+      });
+    }
+
+    App.registerView('ruleEditor', {
+      mount: function (container, params) {
+        App.renderLoading(container, 'Loading rule editor…');
+        loadAndRender(container, params.mode, params.id).catch(function (err) {
+          App.showError(err);
+          App.navigate('rules');
+        });
+        return function () {};
+      }
+    });
+  })();
+</script>

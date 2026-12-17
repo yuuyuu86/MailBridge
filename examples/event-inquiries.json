@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "Exhibitor Applications",
+      "description": "Booth/exhibitor applications for an event, routed to the team handling external inquiries.",
+      "gmailLabel": "Inquiries/Exhibitors",
+      "slackChannelName": "external-inquiry",
+      "template": "🏪 *New exhibitor application*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 500
+    },
+    {
+      "name": "Sponsorship",
+      "description": "Sponsorship and partnership offers.",
+      "gmailLabel": "Inquiries/Sponsorship",
+      "slackChannelName": "external-inquiry",
+      "template": "🤝 *New sponsorship inquiry*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 500
+    },
+    {
+      "name": "Press",
+      "description": "Media and interview requests for the PR team.",
+      "gmailLabel": "Inquiries/Press",
+      "slackChannelName": "pr",
+      "template": "📰 *Press request*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 300
+    },
+    {
+      "name": "Priority",
+      "description": "High-priority mail for organizers. Body is omitted (bodyMaxLength 0) to keep details out of Slack.",
+      "gmailLabel": "Priority",
+      "slackChannelName": "management",
+      "template": "🚨 *Priority mail*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 0
+    }
+  ]
+}

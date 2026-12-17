@@ -1,0 +1,25 @@
+# clasp local project link (contains your Script ID; environment-specific)
+.clasp.json
+.clasprc.json
+
+# secrets / local env
+.env
+.env.*
+secrets.json
+config.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# dependencies
+node_modules/
+
+# logs
+*.log
+npm-debug.log*
+
+# Bundle for manual (no-clasp) deploys
+dist/

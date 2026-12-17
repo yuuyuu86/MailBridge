@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "サポート問い合わせ",
+      "description": "Generic customer support inquiries forwarded to a #support channel.",
+      "gmailLabel": "Support/Inquiry",
+      "slackChannelName": "support",
+      "template": "🛟 *新しいサポート問い合わせ*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 500
+    },
+    {
+      "name": "緊急サポート",
+      "description": "Urgent/VIP support mail, sender and subject only so the team can triage fast.",
+      "gmailLabel": "Support/Urgent",
+      "slackChannelName": "support-urgent",
+      "template": "🔥 *緊急サポート問い合わせ*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 0
+    }
+  ]
+}

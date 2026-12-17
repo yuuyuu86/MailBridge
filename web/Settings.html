@@ -1,0 +1,163 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+
+    function pollOptionLabel(minutes) {
+      return minutes === 60 ? '1 hour' : minutes + ' minute' + (minutes === 1 ? '' : 's');
+    }
+
+    function pollOptionsHtml(options, current) {
+      return options.map(function (m) {
+        return '<option value="' + m + '"' + (m === current ? ' selected' : '') + '>' + pollOptionLabel(m) + '</option>';
+      }).join('');
+    }
+
+    function render(container, settings, worker) {
+      var bootstrap = App.getBootstrap();
+      container.innerHTML =
+        '<div class="page-header"><h1>Settings</h1></div>' +
+        '<div class="card">' +
+          '<div class="card-title">Worker</div>' +
+          '<div class="switch-row">' +
+            '<label class="switch"><input type="checkbox" id="worker-toggle" ' + (worker.installed ? 'checked' : '') + '><span class="switch-track"></span></label>' +
+            '<span>' + (worker.installed ? 'Running ' + pollOptionLabel(worker.pollIntervalMinutes) : 'Stopped') + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="field">' +
+            '<label for="poll-interval">Polling Interval</label>' +
+            '<select id="poll-interval">' + pollOptionsHtml(bootstrap.pollIntervalOptions, settings.pollIntervalMinutes) + '</select>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="processed-label">Processed Label</label>' +
+            '<input type="text" id="processed-label" value="' + esc(settings.processedLabel) + '">' +
+            '<div class="field-hint">Gmail label applied to threads after a successful Slack notification.</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="default-body-length">Default Body Length</label>' +
+            '<input type="number" id="default-body-length" min="0" max="3000" value="' + Number(settings.defaultBodyMaxLength) + '">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="timezone">Timezone</label>' +
+            '<input type="text" id="timezone" value="' + esc(settings.timezone) + '">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="log-retention">Log Retention</label>' +
+            '<input type="number" id="log-retention" min="10" max="500" value="' + Number(settings.logRetention) + '">' +
+            '<div class="field-hint">Number of log entries to keep (10–500).</div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<div class="switch-row">' +
+              '<label class="switch"><input type="checkbox" id="debug-mode" ' + (settings.debugMode ? 'checked' : '') + '><span class="switch-track"></span></label>' +
+              '<span class="field-label" style="margin:0">Debug Mode</span>' +
+            '</div>' +
+            '<div class="field-hint">Also records INFO-level log entries.</div>' +
+          '</div>' +
+          '<div class="btn-row"><button class="btn btn-primary" id="save-settings-btn">Save Settings</button></div>' +
+        '</div>' +
+        '<div class="card"><div class="card-title">Rule backup</div>' +
+          '<p class="field-hint">Export excludes credentials and delivery history. Imported rules are added disabled; review their destinations before enabling.</p>' +
+          '<textarea id="rules-json" rows="8" placeholder="Rule JSON"></textarea>' +
+          '<div class="btn-row"><button class="btn" id="export-rules">Export to text</button><button class="btn" id="import-rules">Import rules</button></div></div>' +
+        '<div class="card"><div class="card-title">API consumers</div><div class="field-hint">Snapshot count is the number captured at the last poll, not a live pending count.</div>' +
+        '<button class="btn" id="refresh-consumers">Refresh</button><pre id="consumer-status" style="white-space:pre-wrap"></pre></div>' +
+        '<div class="card"><div class="card-title">Webhook notification</div><p class="field-hint">Sends message IDs to your HTTPS endpoint when the worker runs. Save a new URL to replace the existing configuration.</p>' +
+        '<div id="webhook-status"></div><div class="field"><label for="webhook-url">Webhook URL</label><input type="password" id="webhook-url" autocomplete="off"></div>' +
+        '<div class="field"><label for="webhook-label">Gmail label</label><input id="webhook-label"></div>' +
+        '<div class="field"><label for="webhook-since">Start date and time</label><input type="datetime-local" id="webhook-since"></div>' +
+        '<div class="btn-row"><button class="btn" id="save-webhook">Save webhook</button><button class="btn btn-danger" id="delete-webhook">Remove webhook</button></div></div>';
+
+      App.api('getIntegrationWebhookStatus').then(function (status) {
+        qs('#webhook-status').textContent = status.configured ? 'Configured for ' + status.gmailLabel + ' since ' + status.since : 'Not configured.';
+      }).catch(App.showError);
+      qs('#save-webhook').addEventListener('click', function (ev) {
+        var date = new Date(qs('#webhook-since').value);
+        if (isNaN(date.getTime())) { App.showToast('Choose a start date.', 'error'); return; }
+        var input = { url: qs('#webhook-url').value.trim(), gmailLabel: qs('#webhook-label').value.trim(), since: date.toISOString() };
+        App.withBusy(ev.currentTarget, function () {
+          return App.api('saveIntegrationWebhook', input).then(function () { App.showToast('Webhook saved.', 'success'); return reload(container); });
+        });
+      });
+      qs('#delete-webhook').addEventListener('click', function (ev) {
+        if (!window.confirm('Remove the webhook configuration?')) return;
+        App.withBusy(ev.currentTarget, function () {
+          return App.api('deleteIntegrationWebhook').then(function () { App.showToast('Webhook removed.', 'success'); return reload(container); });
+        });
+      });
+
+      qs('#refresh-consumers').addEventListener('click', function (ev) {
+        App.withBusy(ev.currentTarget, function () {
+          return App.api('getIntegrationConsumerStatus').then(function (data) {
+            qs('#consumer-status').textContent = data.length ? JSON.stringify(data, null, 2) : 'No consumers yet.';
+          });
+        });
+      });
+
+      qs('#export-rules').addEventListener('click', function (ev) {
+        App.withBusy(ev.currentTarget, function () {
+          return App.api('exportRules').then(function (data) { qs('#rules-json').value = JSON.stringify(data, null, 2); });
+        });
+      });
+      qs('#import-rules').addEventListener('click', function (ev) {
+        var data;
+        try { data = JSON.parse(qs('#rules-json').value); } catch (err) { App.showToast('Invalid JSON.', 'error'); return; }
+        if (!window.confirm('Add these rules as disabled?')) return;
+        App.withBusy(ev.currentTarget, function () {
+          return App.api('importRules', data).then(function (result) { App.showToast(result.imported + ' rules imported disabled.', 'success'); });
+        });
+      });
+
+      qs('#worker-toggle').addEventListener('change', function (ev) {
+        var checkbox = ev.target;
+        var next = checkbox.checked;
+        checkbox.disabled = true;
+        var call = next ? App.api('enableWorker') : App.api('disableWorker');
+        call.then(function (status) {
+          checkbox.disabled = false;
+          reload(container);
+          App.showToast(status.installed ? 'Worker enabled.' : 'Worker disabled.', 'success');
+        }).catch(function (err) {
+          checkbox.checked = !next;
+          checkbox.disabled = false;
+          App.showError(err);
+        });
+      });
+
+      qs('#save-settings-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        var payload = {
+          pollIntervalMinutes: Number(qs('#poll-interval').value),
+          processedLabel: qs('#processed-label').value.trim(),
+          defaultBodyMaxLength: Number(qs('#default-body-length').value),
+          timezone: qs('#timezone').value.trim(),
+          logRetention: Number(qs('#log-retention').value),
+          debugMode: qs('#debug-mode').checked
+        };
+        App.withBusy(btn, function () {
+          return App.api('saveSettings', payload).then(function () {
+            App.showToast('Settings saved.', 'success');
+            return reload(container);
+          });
+        });
+      });
+
+      function qs(sel) { return container.querySelector(sel); }
+    }
+
+    function reload(container) {
+      return Promise.all([App.api('getSettings'), App.api('getWorkerStatus')]).then(function (results) {
+        render(container, results[0], results[1]);
+      });
+    }
+
+    App.registerView('settings', {
+      mount: function (container) {
+        App.renderLoading(container, 'Loading settings…');
+        reload(container).catch(App.showError);
+        return function () {};
+      }
+    });
+  })();
+</script>

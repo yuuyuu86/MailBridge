@@ -1,0 +1,131 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+
+    var LEVEL_BADGE = {
+      SUCCESS: 'badge-success',
+      ERROR: 'badge-danger',
+      WARNING: 'badge-warning',
+      INFO: 'badge-info'
+    };
+
+    function logRowHtml(log) {
+      var badgeClass = LEVEL_BADGE[log.level] || 'badge-muted';
+      var row = document.createElement('div');
+      row.className = 'log-row';
+
+      var timeEl = document.createElement('div');
+      timeEl.className = 'log-time';
+      timeEl.textContent = App.formatDateTime(log.timestamp);
+
+      var badgeWrap = document.createElement('div');
+      var badge = document.createElement('span');
+      badge.className = 'badge ' + badgeClass;
+      badge.textContent = log.level;
+      badgeWrap.appendChild(badge);
+
+      var detail = document.createElement('div');
+      detail.className = 'log-detail';
+
+      var title = document.createElement('div');
+      title.className = 'log-title';
+      title.textContent = (log.ruleName || '(unknown rule)') + ' — ' + (log.result || '');
+      detail.appendChild(title);
+
+      var sub = document.createElement('div');
+      sub.className = 'log-sub';
+      var subParts = [];
+      if (log.subject) subParts.push('Subject: ' + log.subject);
+      if (log.channelName) subParts.push('#' + log.channelName);
+      sub.textContent = subParts.join(' · ');
+      detail.appendChild(sub);
+
+      if (log.error) {
+        var errEl = document.createElement('div');
+        errEl.className = 'log-error';
+        errEl.textContent = log.error;
+        detail.appendChild(errEl);
+      }
+
+      row.appendChild(timeEl);
+      row.appendChild(badgeWrap);
+      row.appendChild(detail);
+      if (log.level === 'ERROR' && log.ruleId && log.messageId) {
+        var retry = document.createElement('button');
+        retry.className = 'btn btn-sm';
+        retry.textContent = 'Retry';
+        retry.addEventListener('click', function () {
+          if (!window.confirm('Retry this message using the current rule and destination?')) return;
+          App.withBusy(retry, function () {
+            return App.api('retryFailedMessage', log.ruleId, log.messageId).then(function (result) {
+              App.showToast(result.alreadySent ? 'Already sent; no message posted.' : 'Message sent.', 'success');
+            });
+          });
+        });
+        row.appendChild(retry);
+      }
+      return row;
+    }
+
+    function render(container, logs, limit) {
+      container.innerHTML =
+        '<div class="page-header">' +
+          '<h1>Logs</h1>' +
+          '<div class="btn-row">' +
+            '<select id="log-limit">' +
+              [50, 100, 200].map(function (n) { return '<option value="' + n + '"' + (n === limit ? ' selected' : '') + '>' + n + ' entries</option>'; }).join('') +
+            '</select>' +
+            '<button class="btn" id="refresh-logs-btn">Refresh</button>' +
+            '<button class="btn btn-danger" id="clear-logs-btn">Clear</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="card" id="log-list"></div>';
+
+      var list = container.querySelector('#log-list');
+      if (!logs.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'No log entries yet.';
+        list.appendChild(empty);
+      } else {
+        logs.forEach(function (log) { list.appendChild(logRowHtml(log)); });
+      }
+
+      container.querySelector('#log-limit').addEventListener('change', function (ev) {
+        reload(container, Number(ev.target.value));
+      });
+
+      container.querySelector('#refresh-logs-btn').addEventListener('click', function (ev) {
+        App.withBusy(ev.currentTarget, function () { return reload(container, limit); });
+      });
+
+      container.querySelector('#clear-logs-btn').addEventListener('click', function (ev) {
+        if (!window.confirm('Clear all log entries?')) return;
+        var btn = ev.currentTarget;
+        App.withBusy(btn, function () {
+          return App.api('clearLogs').then(function () {
+            App.showToast('Logs cleared.', 'success');
+            return reload(container, limit);
+          });
+        });
+      });
+    }
+
+    function reload(container, limit) {
+      limit = limit || 100;
+      return App.api('getLogs', limit).then(function (logs) {
+        render(container, logs, limit);
+      });
+    }
+
+    App.registerView('logs', {
+      mount: function (container) {
+        App.renderLoading(container, 'Loading logs…');
+        reload(container, 100).catch(App.showError);
+        return function () {};
+      }
+    });
+  })();
+</script>

@@ -1,0 +1,754 @@
+<script>
+  /**
+   * MailBridgeApp — shared core for the web UI.
+   * Namespace exposed on window so every View (Dashboard.html, Rules.html, ...)
+   * can register itself and share utilities (api(), escaping, toast, router).
+   *
+   * Contract reference: docs/ARCHITECTURE.md §11 (public API), §12 (frontend policy).
+   */
+  window.MailBridgeApp = (function () {
+    'use strict';
+
+    var views = {};
+    var state = {
+      bootstrap: null,
+      currentView: null,
+      currentUnmount: null,
+      setupSkipped: false
+    };
+
+    // ------------------------------------------------------------------
+    // Escaping / Slack mrkdwn preview rendering (ARCHITECTURE §12, SPEC §87/88)
+    // ------------------------------------------------------------------
+
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    // Applies the inline *bold* / _italic_ / ~strike~ / `code` formatting to an
+    // already-escaped fragment. Used only for a link's visible text (the part
+    // after "|"), never for the URL itself.
+    function applyInlineFormatting(escapedFragment) {
+      var t = escapedFragment;
+      t = t.replace(/`([^\n`]+)`/g, '<code>$1</code>');
+      t = t.replace(/\*([^\n*]+)\*/g, '<strong>$1</strong>');
+      t = t.replace(/_([^\n_]+)_/g, '<em>$1</em>');
+      t = t.replace(/~([^\n~]+)~/g, '<del>$1</del>');
+      return t;
+    }
+
+    // previewTemplate() returns a raw Slack mrkdwn string (variables already
+    // Slack-escaped server side). To render it as preview HTML we must:
+    //   1) HTML-escape the WHOLE string first (so nothing in it can become markup),
+    //   2) THEN convert the recognized mrkdwn patterns (now living inside the
+    //      escaped text) into real HTML tags.
+    // Only http/https links are turned into <a>; anything else stays literal text.
+    //
+    // Links and inline-code spans are extracted into inert placeholder tokens
+    // BEFORE the *bold*/_italic_/~strike~ passes run, and restored afterwards.
+    // Otherwise a URL or code span containing "_", "*" or "~" would get mangled
+    // mid-attribute (e.g. <https://example.com/a_b_c|Open> would turn the "_b_"
+    // inside href="..." into "<em>b</em>" and break the markup).
+    function renderMrkdwnPreview(rawText) {
+      var html = escapeHtml(rawText);
+      var placeholders = [];
+
+      function store(fragmentHtml) {
+        var idx = placeholders.length;
+        placeholders.push(fragmentHtml);
+        return '\u0000P' + idx + '\u0000';
+      }
+
+      // <https://url|Link text> — formatting is allowed in the link TEXT, never in the URL.
+      html = html.replace(/&lt;(https?:\/\/[^\s|&]+)\|([^&]*?)&gt;/g, function (m, url, text) {
+        var formattedText = applyInlineFormatting(text);
+        return store('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + formattedText + '</a>');
+      });
+      // bare <https://url>
+      html = html.replace(/&lt;(https?:\/\/[^\s|&]+)&gt;/g, function (m, url) {
+        return store('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>');
+      });
+      // `code` — contents must not be touched by the bold/italic/strike passes below.
+      html = html.replace(/`([^\n`]+)`/g, function (m, code) {
+        return store('<code>' + code + '</code>');
+      });
+
+      // *bold*
+      html = html.replace(/\*([^\n*]+)\*/g, '<strong>$1</strong>');
+      // _italic_
+      html = html.replace(/_([^\n_]+)_/g, '<em>$1</em>');
+      // ~strike~
+      html = html.replace(/~([^\n~]+)~/g, '<del>$1</del>');
+      // newlines
+      html = html.replace(/\n/g, '<br>');
+
+      // Restore links / code spans now that no further pattern replacement will run.
+      html = html.replace(/\u0000P(\d+)\u0000/g, function (m, idx) {
+        return placeholders[Number(idx)];
+      });
+
+      return html;
+    }
+
+    function formatDateTime(iso) {
+      if (!iso) return '—';
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '—';
+      try {
+        return d.toLocaleString();
+      } catch (e) {
+        return d.toISOString();
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // google.script.run Promise wrapper (+ local-browser mock fallback)
+    // ------------------------------------------------------------------
+
+    var USE_MOCK = !(window.google && window.google.script && window.google.script.run);
+
+    function api(name) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      if (USE_MOCK) {
+        return MockApi.call(name, args);
+      }
+      return new Promise(function (resolve, reject) {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(function (err) {
+            var message = (err && err.message) ? err.message : String(err);
+            reject(new Error(message));
+          })[name].apply(null, args);
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // Toast / busy-button helpers
+    // ------------------------------------------------------------------
+
+    function showToast(message, type) {
+      type = type || 'info';
+      var container = document.getElementById('toast-container');
+      if (!container) return;
+      var el = document.createElement('div');
+      el.className = 'toast toast-' + type;
+      el.textContent = message; // textContent only — never innerHTML with raw message
+      container.appendChild(el);
+      window.requestAnimationFrame(function () {
+        el.classList.add('show');
+      });
+      setTimeout(function () {
+        el.classList.remove('show');
+        setTimeout(function () {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 250);
+      }, 4200);
+    }
+
+    function showError(err) {
+      var message = (err && err.message) ? err.message : String(err);
+      showToast(message, 'error');
+    }
+
+    // Guards a button against double submission while an async action runs.
+    function withBusy(button, action) {
+      if (button && button.disabled) {
+        return Promise.resolve();
+      }
+      if (button) {
+        button.disabled = true;
+        button.classList.add('is-busy');
+      }
+      function restore() {
+        if (button) {
+          button.disabled = false;
+          button.classList.remove('is-busy');
+        }
+      }
+      var result;
+      try {
+        result = action();
+      } catch (e) {
+        restore();
+        showError(e);
+        return Promise.reject(e);
+      }
+      if (!result || typeof result.then !== 'function') {
+        restore();
+        return Promise.resolve(result);
+      }
+      return result.then(
+        function (value) {
+          restore();
+          return value;
+        },
+        function (err) {
+          restore();
+          showError(err);
+          throw err;
+        }
+      );
+    }
+
+    function renderLoading(container, label) {
+      container.innerHTML =
+        '<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>' +
+        escapeHtml(label || 'Loading…') +
+        '</span></div>';
+    }
+
+    // ------------------------------------------------------------------
+    // Router
+    // ------------------------------------------------------------------
+
+    function registerView(name, viewModule) {
+      views[name] = viewModule;
+    }
+
+    function navigate(path) {
+      var target = '#/' + path.replace(/^#?\/?/, '');
+      if (window.location.hash === target) {
+        renderRoute();
+      } else {
+        window.location.hash = target;
+      }
+    }
+
+    function parseHash() {
+      var raw = window.location.hash.replace(/^#\/?/, '');
+      var parts = raw.split('/').filter(function (p) { return p.length > 0; });
+      if (parts.length === 0) return { name: 'dashboard', params: {} };
+      var head = parts[0];
+      if (head === 'rules') {
+        if (parts[1] === 'new') return { name: 'ruleEditor', params: { mode: 'new' } };
+        if (parts[1]) return { name: 'ruleEditor', params: { mode: 'edit', id: decodeURIComponent(parts[1]) } };
+        return { name: 'rules', params: {} };
+      }
+      if (['dashboard', 'settings', 'connections', 'logs', 'setup'].indexOf(head) !== -1) {
+        return { name: head, params: {} };
+      }
+      return { name: 'dashboard', params: {} };
+    }
+
+    function setActiveNav(routeName) {
+      var topbar = document.getElementById('topbar');
+      if (!topbar) return;
+      if (routeName === 'setup') {
+        topbar.style.display = 'none';
+      } else {
+        topbar.style.display = '';
+      }
+      var links = topbar.querySelectorAll('.nav-link');
+      for (var i = 0; i < links.length; i++) {
+        var isActive = links[i].getAttribute('data-route') === routeName;
+        links[i].classList.toggle('active', isActive);
+      }
+    }
+
+    function renderRoute() {
+      var route = parseHash();
+
+      var setupCompleted = state.bootstrap && state.bootstrap.setupCompleted;
+      if (!setupCompleted && route.name !== 'setup' && !state.setupSkipped) {
+        navigate('setup');
+        return;
+      }
+
+      var view = views[route.name] || views.dashboard;
+      if (!view) return;
+
+      if (typeof state.currentUnmount === 'function') {
+        try { state.currentUnmount(); } catch (e) { /* ignore */ }
+      }
+      state.currentUnmount = null;
+      state.currentView = route.name;
+
+      setActiveNav(route.name);
+
+      var container = document.getElementById('view-root');
+      container.innerHTML = '';
+      try {
+        var unmount = view.mount(container, route.params);
+        if (typeof unmount === 'function') state.currentUnmount = unmount;
+      } catch (e) {
+        showError(e);
+      }
+    }
+
+    function markSetupSkipped() {
+      state.setupSkipped = true;
+    }
+
+    function markSetupCompleted() {
+      if (state.bootstrap) state.bootstrap.setupCompleted = true;
+    }
+
+    // ------------------------------------------------------------------
+    // Shell (topbar + view-root)
+    // ------------------------------------------------------------------
+
+    function navLinkHtml(route, label) {
+      return '<a href="#/' + route + '" class="nav-link" data-route="' + route + '">' +
+        escapeHtml(label) + '</a>';
+    }
+
+    function renderShell() {
+      var app = document.getElementById('app');
+      app.innerHTML =
+        '<header class="topbar" id="topbar">' +
+          '<div class="topbar-brand">' + MailBridgeIcons.icon('mail') + 'MailBridge</div>' +
+          '<nav class="topbar-nav" id="topbar-nav">' +
+            navLinkHtml('dashboard', 'Dashboard') +
+            navLinkHtml('rules', 'Rules') +
+            navLinkHtml('settings', 'Settings') +
+            navLinkHtml('connections', 'Connections') +
+            navLinkHtml('logs', 'Logs') +
+          '</nav>' +
+        '</header>' +
+        '<main class="view-root" id="view-root"></main>';
+    }
+
+    // ------------------------------------------------------------------
+    // Init
+    // ------------------------------------------------------------------
+
+    function init() {
+      renderShell();
+      var root = document.getElementById('view-root');
+      renderLoading(root, 'Starting MailBridge…');
+
+      api('getBootstrapData').then(function (bootstrap) {
+        state.bootstrap = bootstrap;
+        window.addEventListener('hashchange', renderRoute);
+        renderRoute();
+      }).catch(function (err) {
+        root.innerHTML = '<div class="banner banner-danger"></div>';
+        root.querySelector('.banner').textContent =
+          'Failed to start MailBridge: ' + ((err && err.message) ? err.message : String(err));
+      });
+    }
+
+    return {
+      init: init,
+      registerView: registerView,
+      navigate: navigate,
+      api: api,
+      escapeHtml: escapeHtml,
+      icon: function (name) { return MailBridgeIcons.icon(name); },
+      renderMrkdwnPreview: renderMrkdwnPreview,
+      formatDateTime: formatDateTime,
+      showToast: showToast,
+      showError: showError,
+      withBusy: withBusy,
+      renderLoading: renderLoading,
+      markSetupSkipped: markSetupSkipped,
+      markSetupCompleted: markSetupCompleted,
+      getBootstrap: function () { return state.bootstrap; },
+      isMock: function () { return USE_MOCK; }
+    };
+  })();
+</script>
+
+<script>
+  /**
+   * MockApi — ONLY used when google.script.run is unavailable (i.e. the page is
+   * opened directly in a local browser instead of through the GAS web app).
+   * This exists purely so the UI can be eyeballed without a deployed backend.
+   * It must never be referenced from any production code path other than the
+   * api() fallback in MailBridgeApp above.
+   */
+  var MockApi = (function () {
+    'use strict';
+
+    var TEMPLATE_VARIABLES = [
+      { name: 'ruleName', description: 'The rule name', sample: 'Support' },
+      { name: 'from', description: 'Full From header', sample: 'Jane Doe <jane@example.com>' },
+      { name: 'fromName', description: 'Sender display name', sample: 'Jane Doe' },
+      { name: 'fromEmail', description: 'Sender email address', sample: 'jane@example.com' },
+      { name: 'to', description: 'To header', sample: 'support@example.com' },
+      { name: 'subject', description: 'Email subject', sample: 'Question about your product' },
+      { name: 'body', description: 'Plain-text body (trimmed to Body Max Length)', sample: 'Hi, I have a question about your product. Could you tell me more about pricing?' },
+      { name: 'receivedAt', description: 'Date received', sample: '2026/10/05 15:00' },
+      { name: 'gmailLabel', description: 'Gmail label that matched', sample: 'Support' },
+      { name: 'attachmentCount', description: 'Number of attachments', sample: '2' },
+      { name: 'attachmentNames', description: 'Attachment file names', sample: 'document.pdf' },
+      { name: 'gmailUrl', description: 'Link to open the mail in Gmail', sample: 'https://mail.google.com/mail/u/0/#all/mock123' }
+    ];
+
+    var DEFAULT_TEMPLATE =
+      '📩 *{{ruleName}}*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>';
+
+    var db = {
+      setupCompleted: true,
+      settings: {
+        pollIntervalMinutes: 5,
+        processedLabel: 'MailBridge/Processed',
+        defaultBodyMaxLength: 500,
+        timezone: 'Asia/Tokyo',
+        logRetention: 200,
+        debugMode: false
+      },
+      slack: { hasToken: true, tokenMasked: 'xoxb-…abcd', connected: true, team: 'Example Workspace', botName: 'MailBridge', error: null },
+      gmail: { connected: true, email: 'you@example.com' },
+      worker: { installed: true, pollIntervalMinutes: 5 },
+      status: {
+        lastRunAt: new Date(Date.now() - 5 * 60000).toISOString(),
+        lastSuccessAt: new Date(Date.now() - 5 * 60000).toISOString(),
+        lastErrorAt: null,
+        lastError: null,
+        lastRunSummary: { sent: 2, failed: 0, skipped: 1 }
+      },
+      gmailLabels: ['Billing', 'Hiring', 'Important', 'Sales', 'Support'],
+      channels: [
+        { id: 'C0000000001', name: 'general', isMember: true },
+        { id: 'C0000000002', name: 'support', isMember: true },
+        { id: 'C0000000003', name: 'sales', isMember: true },
+        { id: 'C0000000004', name: 'billing', isMember: false }
+      ],
+      rules: [
+        {
+          id: 'rule_aaaa1111',
+          name: 'Support',
+          enabled: true,
+          gmailLabel: 'Support',
+          slackChannelId: 'C0000000002',
+          slackChannelName: 'support',
+          template: DEFAULT_TEMPLATE,
+          bodyMaxLength: 500,
+          createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+          updatedAt: new Date(Date.now() - 86400000).toISOString()
+        },
+        {
+          id: 'rule_bbbb2222',
+          name: 'Sales Leads',
+          enabled: true,
+          gmailLabel: 'Sales',
+          slackChannelId: 'C0000000003',
+          slackChannelName: 'sales',
+          template: DEFAULT_TEMPLATE,
+          bodyMaxLength: 300,
+          createdAt: new Date(Date.now() - 86400000 * 5).toISOString(),
+          updatedAt: new Date(Date.now() - 86400000 * 2).toISOString()
+        },
+        {
+          id: 'rule_cccc3333',
+          name: 'Job Applications',
+          enabled: false,
+          gmailLabel: 'Recruiting/Applications',
+          slackChannelId: 'C9999999999',
+          slackChannelName: 'hiring-old',
+          template: DEFAULT_TEMPLATE,
+          bodyMaxLength: 500,
+          createdAt: new Date(Date.now() - 86400000 * 9).toISOString(),
+          updatedAt: new Date(Date.now() - 86400000 * 9).toISOString()
+        }
+      ],
+      logs: [
+        { timestamp: new Date(Date.now() - 5 * 60000).toISOString(), level: 'SUCCESS', ruleId: 'rule_aaaa1111', ruleName: 'Support', messageId: 'm1', subject: 'Question about your product', channelId: 'C0000000002', channelName: 'support', result: 'sent', error: '' },
+        { timestamp: new Date(Date.now() - 6 * 60000).toISOString(), level: 'ERROR', ruleId: 'rule_bbbb2222', ruleName: 'Sales Leads', messageId: 'm2', subject: 'Request for a quote', channelId: 'C0000000003', channelName: 'sales', result: 'failed', error: 'Slack API Error: not_in_channel' },
+        { timestamp: new Date(Date.now() - 20 * 60000).toISOString(), level: 'WARNING', ruleId: 'rule_cccc3333', ruleName: 'Job Applications', messageId: 'm3', subject: 'Unknown variable used', channelId: 'C9999999999', channelName: 'hiring-old', result: 'sent_with_warning', error: '' }
+      ]
+    };
+
+    function uid() {
+      return 'rule_' + Math.random().toString(16).slice(2, 10);
+    }
+
+    function clone(v) { return JSON.parse(JSON.stringify(v)); }
+
+    function findRule(id) {
+      for (var i = 0; i < db.rules.length; i++) if (db.rules[i].id === id) return db.rules[i];
+      return null;
+    }
+
+    function validateRuleData(data) {
+      var errors = [];
+      if (!data.name || data.name.length < 1 || data.name.length > 100) errors.push('Rule name must be 1-100 characters.');
+      if (!data.gmailLabel || data.gmailLabel.length < 1 || data.gmailLabel.length > 225) errors.push('Gmail Label is required.');
+      if (!data.slackChannelId || !/^[CG][A-Z0-9]+$/.test(data.slackChannelId)) errors.push('Slack Channel is required.');
+      if (!data.template || data.template.length < 1 || data.template.length > 3000) errors.push('Template must be 1-3000 characters.');
+      var bodyMax = Number(data.bodyMaxLength);
+      if (isNaN(bodyMax) || bodyMax < 0 || bodyMax > 3000) errors.push('Body Max Length must be between 0 and 3000.');
+      if (errors.length) throw new Error(errors.join(' '));
+    }
+
+    function renderTemplate(template, vars) {
+      var warnings = [];
+      var text = String(template || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, function (m, name) {
+        if (Object.prototype.hasOwnProperty.call(vars, name)) {
+          return String(vars[name]).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+        warnings.push(name);
+        return '';
+      });
+      return { text: text, warnings: warnings };
+    }
+
+    function sampleVars(ruleName) {
+      var vars = {};
+      TEMPLATE_VARIABLES.forEach(function (v) { vars[v.name] = v.sample; });
+      vars.ruleName = ruleName || vars.ruleName;
+      return vars;
+    }
+
+    var handlers = {
+      getIntegrationWebhookStatus: function () { return { configured: false }; },
+      saveIntegrationWebhook: function () { return { configured: true }; },
+      deleteIntegrationWebhook: function () { return { configured: false }; },
+      getIntegrationConsumerStatus: function () { return []; },
+      retryFailedMessage: function () { return { alreadySent: false }; },
+      previewMatchingMail: function () { return { found: false }; },
+      exportRules: function () {
+        return { version: 1, rules: db.rules.map(function (r) {
+          return { name: r.name, gmailLabel: r.gmailLabel, searchQuery: r.searchQuery || '', slackChannelId: r.slackChannelId, slackChannelName: r.slackChannelName, template: r.template, bodyMaxLength: r.bodyMaxLength };
+        }) };
+      },
+      importRules: function (data) {
+        if (!data || data.version !== 1 || !Array.isArray(data.rules)) throw new Error('Invalid rule backup.');
+        data.rules.forEach(function (rule) {
+          var copy = Object.assign({}, rule, { id: uid(), enabled: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+          db.rules.push(copy);
+        });
+        return { imported: data.rules.length };
+      },
+      getBootstrapData: function () {
+        return {
+          setupCompleted: db.setupCompleted,
+          hasSlackToken: db.slack.hasToken,
+          settings: clone(db.settings),
+          userEmail: db.gmail.email,
+          templateVariables: clone(TEMPLATE_VARIABLES),
+          defaultTemplate: DEFAULT_TEMPLATE,
+          pollIntervalOptions: [1, 5, 10, 15, 30, 60]
+        };
+      },
+      getDashboardData: function () {
+        var enabledCount = db.rules.filter(function (r) { return r.enabled; }).length;
+        return {
+          status: clone(db.status),
+          worker: clone(db.worker),
+          rules: { total: db.rules.length, enabled: enabledCount },
+          gmail: clone(db.gmail),
+          slack: clone(db.slack)
+        };
+      },
+      getRules: function () {
+        return db.rules.map(function (r) {
+          var warnings = [];
+          if (db.gmailLabels.indexOf(r.gmailLabel) === -1) warnings.push('LABEL_NOT_FOUND');
+          if (!db.channels.some(function (c) { return c.id === r.slackChannelId; })) warnings.push('CHANNEL_NOT_FOUND');
+          return Object.assign(clone(r), { warnings: warnings });
+        });
+      },
+      getRule: function (id) {
+        var r = findRule(id);
+        if (!r) throw new Error('Rule not found.');
+        return clone(r);
+      },
+      createRule: function (data) {
+        validateRuleData(data);
+        var now = new Date().toISOString();
+        var channel = db.channels.filter(function (c) { return c.id === data.slackChannelId; })[0];
+        var rule = {
+          id: uid(),
+          name: data.name,
+          enabled: data.enabled !== false,
+          gmailLabel: data.gmailLabel,
+          slackChannelId: data.slackChannelId,
+          slackChannelName: channel ? channel.name : (data.slackChannelName || ''),
+          template: data.template,
+          bodyMaxLength: Number(data.bodyMaxLength),
+          createdAt: now,
+          updatedAt: now
+        };
+        db.rules.push(rule);
+        return clone(rule);
+      },
+      updateRule: function (id, data) {
+        var r = findRule(id);
+        if (!r) throw new Error('Rule not found.');
+        validateRuleData(data);
+        var channel = db.channels.filter(function (c) { return c.id === data.slackChannelId; })[0];
+        r.name = data.name;
+        r.enabled = !!data.enabled;
+        r.gmailLabel = data.gmailLabel;
+        r.slackChannelId = data.slackChannelId;
+        r.slackChannelName = channel ? channel.name : (data.slackChannelName || r.slackChannelName);
+        r.template = data.template;
+        r.bodyMaxLength = Number(data.bodyMaxLength);
+        r.updatedAt = new Date().toISOString();
+        return clone(r);
+      },
+      deleteRule: function (id) {
+        db.rules = db.rules.filter(function (r) { return r.id !== id; });
+        return { ok: true };
+      },
+      duplicateRule: function (id) {
+        var r = findRule(id);
+        if (!r) throw new Error('Rule not found.');
+        var now = new Date().toISOString();
+        var copy = Object.assign(clone(r), {
+          id: uid(),
+          name: r.name + ' (copy)',
+          enabled: false,
+          createdAt: now,
+          updatedAt: now
+        });
+        db.rules.push(copy);
+        return clone(copy);
+      },
+      setRuleEnabled: function (id, enabled) {
+        var r = findRule(id);
+        if (!r) throw new Error('Rule not found.');
+        r.enabled = !!enabled;
+        r.updatedAt = new Date().toISOString();
+        return clone(r);
+      },
+      getGmailLabels: function () {
+        return clone(db.gmailLabels).sort();
+      },
+      getSlackChannels: function () {
+        if (!db.slack.hasToken || !db.slack.connected) {
+          throw new Error('Slack connection failed. Check Bot Token and permissions.');
+        }
+        return clone(db.channels);
+      },
+      getSettings: function () {
+        return clone(db.settings);
+      },
+      saveSettings: function (settings) {
+        db.settings = Object.assign({}, db.settings, settings);
+        db.worker.pollIntervalMinutes = db.settings.pollIntervalMinutes;
+        return clone(db.settings);
+      },
+      getConnectionStatus: function () {
+        return {
+          gmail: clone(db.gmail),
+          slack: {
+            hasToken: db.slack.hasToken,
+            tokenMasked: db.slack.tokenMasked,
+            connected: db.slack.connected,
+            team: db.slack.team,
+            botName: db.slack.botName,
+            error: db.slack.error
+          }
+        };
+      },
+      saveSlackToken: function (token) {
+        if (!token || token.indexOf('xoxb-') !== 0) {
+          throw new Error('Invalid Slack Bot Token.');
+        }
+        db.slack.hasToken = true;
+        db.slack.connected = true;
+        db.slack.team = 'Example Workspace';
+        db.slack.botName = 'MailBridge';
+        db.slack.error = null;
+        db.slack.tokenMasked = 'xoxb-…' + token.slice(-4);
+        return {
+          hasToken: db.slack.hasToken,
+          tokenMasked: db.slack.tokenMasked,
+          connected: db.slack.connected,
+          team: db.slack.team,
+          botName: db.slack.botName,
+          error: db.slack.error
+        };
+      },
+      deleteSlackToken: function () {
+        db.slack = { hasToken: false, tokenMasked: null, connected: false, team: null, botName: null, error: null };
+        return { ok: true };
+      },
+      testSlackConnection: function () {
+        if (!db.slack.hasToken) return { ok: false, team: null, botName: null, error: 'Slack connection failed. Check Bot Token and permissions.' };
+        return { ok: true, team: db.slack.team, botName: db.slack.botName, error: null };
+      },
+      previewTemplate: function (template, bodyMaxLength, ruleName) {
+        var vars = sampleVars(ruleName);
+        var body = String(vars.body || '');
+        var max = Number(bodyMaxLength);
+        if (!isNaN(max)) {
+          if (max === 0) body = '';
+          else if (body.length > max) body = body.slice(0, max) + '…';
+        }
+        vars.body = body;
+        return renderTemplate(template, vars);
+      },
+      validateTemplate: function (template) {
+        var errors = [];
+        var unknownVariables = [];
+        if (!template || template.length < 1) errors.push('Template is required.');
+        if (template && template.length > 3000) errors.push('Template must be 3000 characters or fewer.');
+        var known = TEMPLATE_VARIABLES.map(function (v) { return v.name; });
+        var re = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+        var m;
+        while ((m = re.exec(template || '')) !== null) {
+          if (known.indexOf(m[1]) === -1 && unknownVariables.indexOf(m[1]) === -1) unknownVariables.push(m[1]);
+        }
+        return { valid: errors.length === 0, unknownVariables: unknownVariables, errors: errors };
+      },
+      sendTestMessage: function (payload) {
+        if (!db.slack.hasToken || !db.slack.connected) {
+          return { ok: false, error: 'Slack connection failed. Check Bot Token and permissions.' };
+        }
+        if (!payload || !payload.slackChannelId) {
+          return { ok: false, error: 'Slack Channel is required.' };
+        }
+        return { ok: true, error: null };
+      },
+      runWorkerNow: function () {
+        db.status.lastRunAt = new Date().toISOString();
+        db.status.lastSuccessAt = db.status.lastRunAt;
+        db.status.lastRunSummary = { sent: 1, failed: 0, skipped: 0 };
+        return clone(db.status.lastRunSummary);
+      },
+      getWorkerStatus: function () {
+        return clone(db.worker);
+      },
+      enableWorker: function () {
+        db.worker.installed = true;
+        return clone(db.worker);
+      },
+      disableWorker: function () {
+        db.worker.installed = false;
+        return clone(db.worker);
+      },
+      getLogs: function (limit) {
+        var logs = clone(db.logs);
+        if (limit) logs = logs.slice(0, limit);
+        return logs;
+      },
+      clearLogs: function () {
+        db.logs = [];
+        return { ok: true };
+      },
+      completeSetup: function () {
+        db.setupCompleted = true;
+        return { ok: true };
+      }
+    };
+
+    function call(name, args) {
+      return new Promise(function (resolve, reject) {
+        setTimeout(function () {
+          try {
+            var handler = handlers[name];
+            if (!handler) {
+              reject(new Error('Mock API: unknown function "' + name + '"'));
+              return;
+            }
+            resolve(handler.apply(null, args));
+          } catch (e) {
+            reject(e);
+          }
+        }, 120);
+      });
+    }
+
+    return { call: call };
+  })();
+</script>

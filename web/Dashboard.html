@@ -1,0 +1,111 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+
+    function pollLabel(minutes) {
+      if (minutes === 60) return 'every 1 hour';
+      return 'every ' + minutes + ' minute' + (minutes === 1 ? '' : 's');
+    }
+
+    function slackCardHtml(slack) {
+      if (!slack.hasToken) {
+        return '<div class="card-value">Not connected</div>' +
+          '<div class="card-sub">Add a Bot Token in <a href="#/connections">Connections</a>.</div>';
+      }
+      if (!slack.connected) {
+        return '<div class="card-value">Error</div>' +
+          '<div class="card-sub" style="color:var(--color-danger)">' +
+          esc(slack.error || 'Slack connection failed. Check Bot Token and permissions.') + '</div>';
+      }
+      return '<div class="card-value">Connected</div>' +
+        '<div class="card-sub">' + esc(slack.team || '') +
+        (slack.botName ? ' · ' + esc(slack.botName) : '') + '</div>';
+    }
+
+    function gmailCardHtml(gmail) {
+      if (!gmail.connected) {
+        return '<div class="card-value">Not connected</div><div class="card-sub">Check Apps Script permissions.</div>';
+      }
+      return '<div class="card-value">Connected</div><div class="card-sub">' + esc(gmail.email || '') + '</div>';
+    }
+
+    function workerCardHtml(worker) {
+      if (!worker.installed) {
+        return '<div class="card-value">Stopped</div>' +
+          '<div class="card-sub">Enable it from <a href="#/settings">Settings</a>.</div>';
+      }
+      return '<div class="card-value">Running</div>' +
+        '<div class="card-sub">' + esc(pollLabel(worker.pollIntervalMinutes)) + '</div>';
+    }
+
+    function rulesCardHtml(rules) {
+      return '<div class="card-value">' + rules.total + ' Rule' + (rules.total === 1 ? '' : 's') + '</div>' +
+        '<div class="card-sub">' + rules.enabled + ' enabled</div>';
+    }
+
+    function statusHtml(status) {
+      var summary = status.lastRunSummary || { sent: 0, failed: 0, skipped: 0 };
+      return (
+        '<div class="card">' +
+          '<div class="card-title">Worker Status</div>' +
+          '<div class="card-grid">' +
+            '<div><div class="card-sub">Last Run</div><div>' + esc(App.formatDateTime(status.lastRunAt)) + '</div></div>' +
+            '<div><div class="card-sub">Last Success</div><div>' + esc(App.formatDateTime(status.lastSuccessAt)) + '</div></div>' +
+            '<div><div class="card-sub">Last Error</div><div style="' + (status.lastError ? 'color:var(--color-danger)' : '') + '">' +
+              (status.lastError ? esc(status.lastError) : 'None') +
+            '</div></div>' +
+          '</div>' +
+          '<div class="btn-row" style="margin-top:12px">' +
+            '<span class="badge badge-success">Sent ' + summary.sent + '</span>' +
+            '<span class="badge badge-danger">Failed ' + summary.failed + '</span>' +
+            '<span class="badge badge-muted">Skipped ' + summary.skipped + '</span>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    function render(container, data) {
+      container.innerHTML =
+        '<div class="page-header">' +
+          '<h1>Dashboard</h1>' +
+          '<button class="btn btn-primary" id="run-now-btn">' + App.icon('play') + 'Run now</button>' +
+        '</div>' +
+        '<div class="card-grid">' +
+          '<div class="card"><div class="card-title">Gmail</div>' + gmailCardHtml(data.gmail) + '</div>' +
+          '<div class="card"><div class="card-title">Slack</div>' + slackCardHtml(data.slack) + '</div>' +
+          '<div class="card"><div class="card-title">Worker</div>' + workerCardHtml(data.worker) + '</div>' +
+          '<div class="card"><div class="card-title">Rules</div>' + rulesCardHtml(data.rules) + '</div>' +
+        '</div>' +
+        '<div style="margin-top:14px">' + statusHtml(data.status) + '</div>';
+
+      var runBtn = container.querySelector('#run-now-btn');
+      runBtn.addEventListener('click', function () {
+        App.withBusy(runBtn, function () {
+          return App.api('runWorkerNow').then(function (summary) {
+            App.showToast(
+              'Run complete — sent ' + summary.sent + ', failed ' + summary.failed + ', skipped ' + summary.skipped + '.',
+              summary.failed > 0 ? 'error' : 'success'
+            );
+            return reload(container);
+          });
+        });
+      });
+    }
+
+    function reload(container) {
+      return App.api('getDashboardData').then(function (data) {
+        render(container, data);
+      });
+    }
+
+    App.registerView('dashboard', {
+      mount: function (container) {
+        App.renderLoading(container, 'Loading dashboard…');
+        reload(container).catch(App.showError);
+        return function () {};
+      }
+    });
+  })();
+</script>

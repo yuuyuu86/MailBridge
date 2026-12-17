@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "Sales Leads",
+      "description": "New leads from the contact form, routed to the sales channel with a short preview.",
+      "gmailLabel": "Sales/Leads",
+      "slackChannelName": "sales",
+      "template": "💼 *New lead*\n\n*From*\n{{fromName}} ({{fromEmail}})\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 300
+    },
+    {
+      "name": "Key Accounts",
+      "description": "Mail from important customers (use a Gmail filter on their domains to apply the label). Subject only, no body.",
+      "gmailLabel": "Sales/Key Accounts",
+      "slackChannelName": "key-accounts",
+      "template": "⭐ *{{fromName}}* wrote: {{subject}}\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 0
+    }
+  ]
+}

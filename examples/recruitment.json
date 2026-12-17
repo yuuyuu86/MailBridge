@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "採用応募",
+      "description": "New job applications forwarded to a #recruiting channel with a short preview of the body.",
+      "gmailLabel": "Recruiting/Applications",
+      "slackChannelName": "recruiting",
+      "template": "📝 *新しい応募がありました*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n{{body}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 300
+    },
+    {
+      "name": "採用エージェント連絡",
+      "description": "Recruiting agency outreach, subject-only summary so the channel stays low-noise.",
+      "gmailLabel": "Recruiting/Agency",
+      "slackChannelName": "recruiting",
+      "template": "📨 *エージェントからの連絡*\n\n*From*\n{{from}}\n\n*Subject*\n{{subject}}\n\n<{{gmailUrl}}|Open in Gmail>",
+      "bodyMaxLength": 0
+    }
+  ]
+}

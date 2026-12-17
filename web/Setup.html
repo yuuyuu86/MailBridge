@@ -1,0 +1,410 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+    var TOTAL_STEPS = 7;
+    var CUSTOM_LABEL_VALUE = '__custom__';
+    var SLACK_FAILURE_MESSAGE = 'Slack connection failed. Check Bot Token and permissions.';
+
+    function shellHtml(step, bodyHtml) {
+      var dots = '';
+      for (var i = 1; i <= TOTAL_STEPS; i++) {
+        dots += '<div class="wizard-step-dot' + (i < step ? ' done' : i === step ? ' active' : '') + '"></div>';
+      }
+      return (
+        '<div class="wizard-shell">' +
+          '<div class="wizard-skip"><a href="#" id="skip-setup-link">Skip setup, go to Dashboard ' + App.icon('arrow-right') + '</a></div>' +
+          '<div class="wizard-steps">' + dots + '</div>' +
+          '<div class="card">' + bodyHtml + '</div>' +
+        '</div>'
+      );
+    }
+
+    function navRow(backEnabled, nextLabel, nextId) {
+      return (
+        '<div class="btn-row" style="margin-top:18px">' +
+          '<button type="button" class="btn" id="back-btn" ' + (backEnabled ? '' : 'disabled') + '>Back</button>' +
+          '<span style="flex:1"></span>' +
+          '<button type="button" class="btn btn-primary" id="' + nextId + '">' + esc(nextLabel) + '</button>' +
+        '</div>'
+      );
+    }
+
+    function wireSkip(container, data) {
+      container.querySelector('#skip-setup-link').addEventListener('click', function (ev) {
+        ev.preventDefault();
+        App.markSetupSkipped();
+        App.navigate('dashboard');
+      });
+    }
+
+    function wireBack(container, data) {
+      var backBtn = container.querySelector('#back-btn');
+      if (backBtn) {
+        backBtn.addEventListener('click', function () {
+          data.step -= 1;
+          renderStep(container, data);
+        });
+      }
+    }
+
+    // ---- Step 1: Welcome ----
+    function step1(container, data) {
+      container.innerHTML = shellHtml(1,
+        '<div class="wizard-title">Welcome to MailBridge</div>' +
+        '<div class="wizard-sub">Connect Gmail labels to Slack channels.</div>' +
+        '<p>This wizard will connect Slack, create your first Rule, send a test message, and turn on the background worker.</p>' +
+        navRow(false, 'Get Started', 'next-btn')
+      );
+      wireSkip(container, data);
+      container.querySelector('#next-btn').addEventListener('click', function () {
+        data.step = 2;
+        renderStep(container, data);
+      });
+    }
+
+    // ---- Step 2: Gmail check ----
+    function step2(container, data) {
+      container.innerHTML = shellHtml(2,
+        '<div class="wizard-title">Gmail Check</div>' +
+        '<div class="wizard-sub">Confirming Apps Script has access to your Gmail account.</div>' +
+        '<div id="gmail-check-body" class="loading-state"><span class="spinner"></span><span>Checking…</span></div>' +
+        navRow(true, 'Next', 'next-btn')
+      );
+      wireSkip(container, data);
+      wireBack(container, data);
+      var nextBtn = container.querySelector('#next-btn');
+
+      App.api('getConnectionStatus').then(function (status) {
+        var body = container.querySelector('#gmail-check-body');
+        if (status.gmail.connected) {
+          body.innerHTML = '';
+          var ok = document.createElement('div');
+          ok.className = 'banner banner-info';
+          ok.textContent = 'Connected as ' + status.gmail.email;
+          body.appendChild(ok);
+        } else {
+          body.innerHTML = '';
+          var fail = document.createElement('div');
+          fail.className = 'banner banner-danger';
+          fail.textContent = 'Could not access Gmail. Re-open this page and accept the permission request.';
+          body.appendChild(fail);
+        }
+      }).catch(App.showError);
+
+      nextBtn.addEventListener('click', function () {
+        data.step = 3;
+        renderStep(container, data);
+      });
+    }
+
+    // ---- Step 3: Slack Bot Token ----
+    function step3(container, data) {
+      container.innerHTML = shellHtml(3,
+        '<div class="wizard-title">Slack Bot Token</div>' +
+        '<div class="wizard-sub">Paste the Bot Token from your Slack App (starts with xoxb-).</div>' +
+        '<div class="field">' +
+          '<label for="slack-token-input">Slack Bot Token</label>' +
+          '<input type="password" id="slack-token-input" placeholder="xoxb-...">' +
+        '</div>' +
+        '<div class="btn-row"><button type="button" class="btn" id="save-token-btn">Save Token</button></div>' +
+        '<div id="token-status" style="margin-top:10px"></div>' +
+        navRow(true, 'Next', 'next-btn')
+      );
+      wireSkip(container, data);
+      wireBack(container, data);
+
+      var nextBtn = container.querySelector('#next-btn');
+      nextBtn.disabled = !data.slackTokenSaved;
+
+      container.querySelector('#save-token-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        var token = container.querySelector('#slack-token-input').value.trim();
+        var statusEl = container.querySelector('#token-status');
+        if (!token) {
+          App.showToast('Enter a Slack Bot Token first.', 'error');
+          return;
+        }
+        App.withBusy(btn, function () {
+          return App.api('saveSlackToken', token).then(function () {
+            data.slackTokenSaved = true;
+            statusEl.innerHTML = '';
+            var ok = document.createElement('div');
+            ok.className = 'banner banner-info';
+            ok.textContent = 'Slack Bot Token saved.';
+            statusEl.appendChild(ok);
+            nextBtn.disabled = false;
+          }).catch(function (err) {
+            statusEl.innerHTML = '';
+            var fail = document.createElement('div');
+            fail.className = 'banner banner-danger';
+            fail.textContent = err.message || SLACK_FAILURE_MESSAGE;
+            statusEl.appendChild(fail);
+            throw err;
+          });
+        });
+      });
+
+      nextBtn.addEventListener('click', function () {
+        data.step = 4;
+        renderStep(container, data);
+      });
+    }
+
+    // ---- Step 4: Slack connection test ----
+    function step4(container, data) {
+      container.innerHTML = shellHtml(4,
+        '<div class="wizard-title">Test Slack Connection</div>' +
+        '<div class="wizard-sub">We will verify the Bot Token and fetch your workspace info.</div>' +
+        '<div id="slack-test-body"></div>' +
+        '<div class="btn-row"><button type="button" class="btn" id="run-test-btn">Test Connection</button></div>' +
+        navRow(true, 'Next', 'next-btn')
+      );
+      wireSkip(container, data);
+      wireBack(container, data);
+
+      var nextBtn = container.querySelector('#next-btn');
+      nextBtn.disabled = !data.slackConnectionVerified;
+
+      function runTest() {
+        var bodyEl = container.querySelector('#slack-test-body');
+        return App.api('testSlackConnection').then(function (result) {
+          bodyEl.innerHTML = '';
+          var banner = document.createElement('div');
+          if (result.ok) {
+            banner.className = 'banner banner-info';
+            banner.textContent = 'Connected to ' + result.team + ' as ' + result.botName + '.';
+            data.slackConnectionVerified = true;
+            nextBtn.disabled = false;
+          } else {
+            banner.className = 'banner banner-danger';
+            banner.textContent = result.error || SLACK_FAILURE_MESSAGE;
+          }
+          bodyEl.appendChild(banner);
+        });
+      }
+
+      container.querySelector('#run-test-btn').addEventListener('click', function (ev) {
+        App.withBusy(ev.currentTarget, runTest);
+      });
+      runTest().catch(App.showError);
+
+      nextBtn.addEventListener('click', function () {
+        data.step = 5;
+        renderStep(container, data);
+      });
+    }
+
+    // ---- Step 5: Create first rule ----
+    function step5(container, data) {
+      App.renderLoading(container, 'Loading Gmail labels and Slack channels…');
+      wireSkip(container, data);
+
+      Promise.all([App.api('getGmailLabels'), App.api('getSlackChannels')]).then(function (results) {
+        var labels = results[0];
+        var channels = results[1];
+        var bootstrap = App.getBootstrap();
+
+        var labelOptions = '<option value="">Select a label…</option>' +
+          labels.map(function (l) { return '<option value="' + esc(l) + '">' + esc(l) + '</option>'; }).join('') +
+          '<option value="' + CUSTOM_LABEL_VALUE + '">Custom Label…</option>';
+        var channelOptions = '<option value="">Select a channel…</option>' +
+          channels.map(function (c) { return '<option value="' + esc(c.id) + '" data-name="' + esc(c.name) + '">#' + esc(c.name) + '</option>'; }).join('');
+
+        container.innerHTML = shellHtml(5,
+          '<div class="wizard-title">Create Your First Rule</div>' +
+          '<div class="wizard-sub">Pick a Gmail label and the Slack channel it should notify.</div>' +
+          '<div class="field"><label for="rule-name-input">Rule Name</label><input type="text" id="rule-name-input" maxlength="100" placeholder="e.g. Support Inquiry"></div>' +
+          '<div class="field">' +
+            '<label for="rule-label-select">Gmail Label</label>' +
+            '<select id="rule-label-select">' + labelOptions + '</select>' +
+            '<input type="text" id="rule-label-custom" placeholder="Custom label name" style="margin-top:8px;display:none">' +
+          '</div>' +
+          '<div class="field"><label for="rule-channel-select">Slack Channel</label><select id="rule-channel-select">' + channelOptions + '</select></div>' +
+          '<div class="field-hint">Message Template and Body Max Length use the defaults — you can fine-tune them later from Rules.</div>' +
+          navRow(true, 'Create Rule', 'next-btn')
+        );
+        wireSkip(container, data);
+        wireBack(container, data);
+
+        var labelSelect = container.querySelector('#rule-label-select');
+        var labelCustom = container.querySelector('#rule-label-custom');
+        labelSelect.addEventListener('change', function () {
+          labelCustom.style.display = labelSelect.value === CUSTOM_LABEL_VALUE ? 'block' : 'none';
+        });
+
+        container.querySelector('#next-btn').addEventListener('click', function (ev) {
+          var btn = ev.currentTarget;
+          var name = container.querySelector('#rule-name-input').value.trim();
+          var gmailLabel = labelSelect.value === CUSTOM_LABEL_VALUE ? labelCustom.value.trim() : labelSelect.value;
+          var channelSelect = container.querySelector('#rule-channel-select');
+          var slackChannelId = channelSelect.value;
+          var selectedOption = channelSelect.options[channelSelect.selectedIndex];
+          var slackChannelName = selectedOption ? (selectedOption.getAttribute('data-name') || '') : '';
+
+          if (!name) { App.showToast('Rule Name is required.', 'error'); return; }
+          if (!gmailLabel) { App.showToast('Gmail Label is required.', 'error'); return; }
+          if (!slackChannelId) { App.showToast('Slack Channel is required.', 'error'); return; }
+
+          App.withBusy(btn, function () {
+            return App.api('createRule', {
+              name: name,
+              enabled: true,
+              gmailLabel: gmailLabel,
+              slackChannelId: slackChannelId,
+              slackChannelName: slackChannelName,
+              template: bootstrap.defaultTemplate,
+              bodyMaxLength: bootstrap.settings.defaultBodyMaxLength
+            }).then(function (rule) {
+              data.rule = rule;
+              data.step = 6;
+              renderStep(container, data);
+            });
+          });
+        });
+      }).catch(function (err) {
+        container.innerHTML = shellHtml(5,
+          '<div class="wizard-title">Create Your First Rule</div>' +
+          '<div class="banner banner-danger"></div>' +
+          navRow(true, 'Back', 'back-to-slack-btn')
+        );
+        container.querySelector('.banner-danger').textContent = err.message || SLACK_FAILURE_MESSAGE;
+        wireSkip(container, data);
+        container.querySelectorAll('#back-btn, #back-to-slack-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            data.step = 3;
+            renderStep(container, data);
+          });
+        });
+      });
+    }
+
+    // ---- Step 6: Test Send ----
+    function step6(container, data) {
+      container.innerHTML = shellHtml(6,
+        '<div class="wizard-title">Send a Test Message</div>' +
+        '<div class="wizard-sub">We will post a test message to #' + esc(data.rule.slackChannelName || data.rule.slackChannelId) + '.</div>' +
+        '<div class="btn-row"><button type="button" class="btn" id="test-send-btn">Test Send</button></div>' +
+        '<div id="test-send-status" style="margin-top:10px"></div>' +
+        navRow(true, 'Next', 'next-btn')
+      );
+      wireSkip(container, data);
+      wireBack(container, data);
+
+      var nextBtn = container.querySelector('#next-btn');
+      nextBtn.disabled = !data.testSendDone;
+
+      container.querySelector('#test-send-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        var statusEl = container.querySelector('#test-send-status');
+        App.withBusy(btn, function () {
+          return App.api('sendTestMessage', { ruleName: data.rule.name, slackChannelId: data.rule.slackChannelId }).then(function (result) {
+            statusEl.innerHTML = '';
+            var banner = document.createElement('div');
+            if (result.ok) {
+              banner.className = 'banner banner-info';
+              banner.textContent = 'Test message sent successfully.';
+              data.testSendDone = true;
+              nextBtn.disabled = false;
+            } else {
+              banner.className = 'banner banner-danger';
+              banner.textContent = result.error || SLACK_FAILURE_MESSAGE;
+            }
+            statusEl.appendChild(banner);
+          });
+        });
+      });
+
+      nextBtn.addEventListener('click', function () {
+        data.step = 7;
+        renderStep(container, data);
+      });
+    }
+
+    // ---- Step 7: Enable worker ----
+    function step7(container, data) {
+      container.innerHTML = shellHtml(7,
+        '<div class="wizard-title">Enable the Worker</div>' +
+        '<div class="wizard-sub">Turn on the background job that checks Gmail and posts to Slack automatically.</div>' +
+        '<div class="btn-row"><button type="button" class="btn btn-primary" id="enable-worker-btn">Enable Worker</button></div>' +
+        '<div id="worker-status" style="margin-top:10px"></div>' +
+        navRow(true, 'Finish', 'next-btn')
+      );
+      wireSkip(container, data);
+      wireBack(container, data);
+
+      var nextBtn = container.querySelector('#next-btn');
+      nextBtn.disabled = !data.workerEnabled;
+
+      container.querySelector('#enable-worker-btn').addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        App.withBusy(btn, function () {
+          return App.api('enableWorker').then(function (status) {
+            var statusEl = container.querySelector('#worker-status');
+            statusEl.innerHTML = '';
+            var banner = document.createElement('div');
+            banner.className = 'banner banner-info';
+            banner.textContent = status.installed ? 'Worker enabled.' : 'Worker could not be enabled.';
+            statusEl.appendChild(banner);
+            data.workerEnabled = status.installed;
+            nextBtn.disabled = !status.installed;
+          });
+        });
+      });
+
+      nextBtn.addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        App.withBusy(btn, function () {
+          return App.api('completeSetup').then(function () {
+            App.markSetupCompleted();
+            stepFinish(container, data);
+          });
+        });
+      });
+    }
+
+    // ---- Finish ----
+    function stepFinish(container, data) {
+      container.innerHTML =
+        '<div class="wizard-shell">' +
+          '<div class="card" style="text-align:center">' +
+            '<div class="wizard-title">MailBridge is Ready ' + App.icon('party-popper') + '</div>' +
+            '<p class="muted">Your first rule is live and the worker is running.</p>' +
+            '<div class="btn-row" style="justify-content:center"><button type="button" class="btn btn-primary" id="go-dashboard-btn">Go to Dashboard</button></div>' +
+          '</div>' +
+        '</div>';
+      container.querySelector('#go-dashboard-btn').addEventListener('click', function () {
+        App.navigate('dashboard');
+      });
+    }
+
+    function renderStep(container, data) {
+      switch (data.step) {
+        case 1: return step1(container, data);
+        case 2: return step2(container, data);
+        case 3: return step3(container, data);
+        case 4: return step4(container, data);
+        case 5: return step5(container, data);
+        case 6: return step6(container, data);
+        case 7: return step7(container, data);
+        default: return step1(container, data);
+      }
+    }
+
+    App.registerView('setup', {
+      mount: function (container) {
+        var data = {
+          step: 1,
+          slackTokenSaved: App.getBootstrap() ? !!App.getBootstrap().hasSlackToken : false,
+          slackConnectionVerified: false,
+          rule: null,
+          testSendDone: false,
+          workerEnabled: false
+        };
+        renderStep(container, data);
+        return function () {};
+      }
+    });
+  })();
+</script>

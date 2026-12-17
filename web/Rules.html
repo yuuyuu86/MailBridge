@@ -1,0 +1,123 @@
+<script>
+  (function () {
+    'use strict';
+    var App = window.MailBridgeApp;
+    var esc = App.escapeHtml;
+
+    var WARNING_LABELS = {
+      LABEL_NOT_FOUND: 'Label Not Found',
+      CHANNEL_NOT_FOUND: 'Channel Not Found'
+    };
+
+    function warningsHtml(warnings) {
+      if (!warnings || !warnings.length) return '';
+      return warnings.map(function (w) {
+        return '<span class="badge badge-warning">' + esc(WARNING_LABELS[w] || w) + '</span>';
+      }).join(' ');
+    }
+
+    function ruleRowHtml(rule) {
+      return (
+        '<div class="rule-row' + (rule.enabled ? '' : ' rule-disabled') + '" data-id="' + esc(rule.id) + '">' +
+          '<label class="switch" title="' + (rule.enabled ? 'Enabled' : 'Disabled') + '">' +
+            '<input type="checkbox" class="rule-toggle" ' + (rule.enabled ? 'checked' : '') + '>' +
+            '<span class="switch-track"></span>' +
+          '</label>' +
+          '<div class="rule-main">' +
+            '<div class="rule-name-row">' +
+              '<span class="rule-name">' + esc(rule.name) + '</span>' +
+              (rule.enabled ? '' : '<span class="badge badge-muted">Disabled</span>') +
+              warningsHtml(rule.warnings) +
+            '</div>' +
+            '<div class="rule-meta">Gmail: <code>' + esc(rule.gmailLabel) + '</code> · Slack: <code>#' + esc(rule.slackChannelName || rule.slackChannelId) + '</code></div>' +
+          '</div>' +
+          '<div class="rule-actions">' +
+            '<button class="btn btn-sm edit-btn">Edit</button>' +
+            '<button class="btn btn-sm duplicate-btn">Duplicate</button>' +
+            '<button class="btn btn-sm btn-danger delete-btn">Delete</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    function render(container, rules) {
+      var listHtml = rules.length
+        ? rules.map(ruleRowHtml).join('')
+        : '<div class="empty-state">No rules yet. Click “+ Add Rule” to create your first one.</div>';
+
+      container.innerHTML =
+        '<div class="page-header">' +
+          '<h1>Rules</h1>' +
+          '<button class="btn btn-primary" id="add-rule-btn">+ Add Rule</button>' +
+        '</div>' +
+        '<div class="card">' + listHtml + '</div>';
+
+      container.querySelector('#add-rule-btn').addEventListener('click', function () {
+        App.navigate('rules/new');
+      });
+
+      rules.forEach(function (rule) {
+        var row = container.querySelector('.rule-row[data-id="' + cssEscape(rule.id) + '"]');
+        if (!row) return;
+
+        row.querySelector('.rule-toggle').addEventListener('change', function (ev) {
+          var checkbox = ev.target;
+          var next = checkbox.checked;
+          checkbox.disabled = true;
+          App.api('setRuleEnabled', rule.id, next).then(function () {
+            return reload(container);
+          }).catch(function (err) {
+            checkbox.checked = !next;
+            checkbox.disabled = false;
+            App.showError(err);
+          });
+        });
+
+        row.querySelector('.edit-btn').addEventListener('click', function () {
+          App.navigate('rules/' + encodeURIComponent(rule.id));
+        });
+
+        row.querySelector('.duplicate-btn').addEventListener('click', function (ev) {
+          var btn = ev.currentTarget;
+          App.withBusy(btn, function () {
+            return App.api('duplicateRule', rule.id).then(function () {
+              App.showToast('Rule duplicated.', 'success');
+              return reload(container);
+            });
+          });
+        });
+
+        row.querySelector('.delete-btn').addEventListener('click', function (ev) {
+          if (!window.confirm('このRuleを削除しますか？')) return;
+          var btn = ev.currentTarget;
+          App.withBusy(btn, function () {
+            return App.api('deleteRule', rule.id).then(function () {
+              App.showToast('Rule deleted.', 'success');
+              return reload(container);
+            });
+          });
+        });
+      });
+    }
+
+    // Minimal CSS.escape fallback (not guaranteed to exist in all GAS iframe browsers).
+    function cssEscape(value) {
+      if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(value);
+      return String(value).replace(/["\\]/g, '\\$&');
+    }
+
+    function reload(container) {
+      return App.api('getRules').then(function (rules) {
+        render(container, rules);
+      });
+    }
+
+    App.registerView('rules', {
+      mount: function (container) {
+        App.renderLoading(container, 'Loading rules…');
+        reload(container).catch(App.showError);
+        return function () {};
+      }
+    });
+  })();
+</script>
